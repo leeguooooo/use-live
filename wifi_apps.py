@@ -79,14 +79,16 @@ class Channel:
             self.device = ParallelSettings(name)
 
     def close(self):
-        if hasattr(self.device, "close"):
-            self.device.close()
+        d, self.device = self.device, None
+        self.last = None
+        if hasattr(d, "close"):
+            d.close()
 
     def borrow(self, spec, before_launch=None):
         d = self.device
         # Reconnect only between explicit jobs. Never replay a launch or
         # carry a PID across a changed transport.
-        if getattr(d, "backend", None) == "Instruments" and d.hb.done():
+        if d is None or (getattr(d, "backend", None) == "Instruments" and d.hb.done()):
             self.last = None
             self.close()
             from legacy_settings import Legacy
