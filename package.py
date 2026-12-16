@@ -22,6 +22,7 @@ def main():
             )
             for name in (
                 "use_live.py",
+                "family.py",
                 "mcp_live.py",
                 "job_events.py",
                 "live_stream.py",
@@ -49,6 +50,7 @@ def main():
             binary,
             out / "use-live.sha256",
             base / "INSTALL.md",
+            base / "FAMILY.md",
             base / "apple_stream.swift",
             base / "voice_source.py",
             base / "install.sh",
@@ -57,9 +59,27 @@ def main():
             base / "example-stream.json",
             base / "example-policy.json",
             base / "example-wifi-apps.json",
+            base / "skills/use-live-family/SKILL.md",
+            base / ".mcp.json",
+            base / ".codex-plugin/plugin.json",
+            base / ".codex-plugin/mcp.json",
+            base / ".claude-plugin/plugin.json",
+            base / "macos/FamilyPanel.swift",
+            base / "macos/build-panel.sh",
         ]:
-            meta = tarfile.TarInfo("use-live/" + file.name)
-            meta.mode = 0o755 if file.name in ("use-live", "install.sh") else 0o644
+            meta = tarfile.TarInfo(
+                "use-live/"
+                + (
+                    file.name
+                    if file.parent == out
+                    else file.relative_to(base).as_posix()
+                )
+            )
+            meta.mode = (
+                0o755
+                if file.name in ("use-live", "install.sh", "build-panel.sh")
+                else 0o644
+            )
             meta.size = file.stat().st_size
             with file.open("rb") as stream:
                 tar.addfile(meta, stream)

@@ -1,0 +1,10 @@
+{
+  "name":"use-live-family",
+  "version":"0.10.0",
+  "description":"Find installed use tools and plan multi-app tasks without requesting private records.",
+  "author":{"name":"leeguooooo"},
+  "homepage":"https://github.com/leeguooooo/use-live",
+  "skills":"./skills/",
+  "mcpServers":"./.codex-plugin/mcp.json",
+  "interface":{"displayName":"Use Live Family","shortDescription":"Choose local tools for a task","category":"Productivity","capabilities":["Read"],"defaultPrompt":["Which local tools could help me track a parcel?","按上次的地址填表，需要哪些工具？"]}
+}

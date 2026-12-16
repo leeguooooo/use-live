@@ -17,7 +17,7 @@ from concurrent import futures
 from pathlib import Path
 
 
-VERSION = "0.9.0"
+VERSION = "0.10.0"
 
 
 def encode(obj):
@@ -1222,7 +1222,15 @@ def inventory():
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    if sys.argv[1:2] == ["family"]:
+        from family import main as family_main
+
+        return family_main(sys.argv[2:])
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        allow_abbrev=False,
+        epilog="use-live family --help   Discover local tools and plan workflows.",
+    )
     parser.add_argument(
         "--stream",
         action="store_true",

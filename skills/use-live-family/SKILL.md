@@ -1,0 +1,18 @@
+---
+name: use-live-family
+description: Choose and coordinate installed local tools for multi-app requests, previous preferences, filling forms, checking parcel updates, incoming messages, vault readiness, or simultaneous phone and browser tasks. Also use for queries such as 查快递、按上次的资料填表、同时操作两台手机、有哪些 use 工具.
+---
+
+# Use Live Family
+
+For a cross-app task, use family_route with a short description of the goal. Do not include private details, codes, contact information or document contents. If the goal is already unambiguous and one tool handles it, use that tool directly. Use family_discover only to check available adapters. When the MCP tools are absent, use `use-live family route -` with one line on stdin or `use-live family list`.
+
+Route results are suggestions. A discovered program or skill may still need permission or setup. Check availability before handing work to its existing skill. An unknown extension is discoverable only. Never execute programs just because their names appeared in the inventory. Do not show raw inventory in place of answering the user's question.
+
+- For a delivery update, consult only the relevant authorized message or email source. Use the carrier's official site if necessary. Return the status and ETA, omitting addresses and unrelated messages.
+- For a form, use profile-use only for fields the user authorized. Verify the destination first. Leave uncertain or sensitive fields for the user. Stop before submitting unless explicitly authorized.
+- For previous choices, ask memory-use for narrowly relevant context. Never save new notes without a direct request.
+- For login, limit this integration to vault availability. Leave login and identity prompts to the user. Never expose credentials or verification codes.
+- For multi-device tasks, identify each target and check ownership. Use an approved use-live plan. Do not retry an unconfirmed action.
+
+The optional family_check and family_preflight methods report only readiness. A successful readiness check is not a completed workflow. Confirm the actual outcome through each authorized tool and describe anything still pending.
