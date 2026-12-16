@@ -1,0 +1,8 @@
+__pycache__/
+.venv/
+dist/
+*.local.json
+*.jsonl
+*.log
+*.pt
+.DS_Store

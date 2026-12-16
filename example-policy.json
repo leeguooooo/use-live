@@ -1,0 +1,14 @@
+{
+  "predict": true,
+  "feeds": ["phone", "browser"],
+  "phrases": {
+    "暂停手机": {"op":"pause","jobs":["phone"]},
+    "继续手机": {"op":"resume","jobs":["phone"]},
+    "停止手机": {"op":"cancel","jobs":["phone"]},
+    "Pause the phone": {"op":"pause","jobs":["phone"]},
+    "Resume the phone": {"op":"resume","jobs":["phone"]},
+    "Cancel the phone": {"op":"cancel","jobs":["phone"]},
+    "查看状态": {"op":"status","jobs":["phone","browser"]}
+  },
+  "routes":{"observe":{"A":["phone"],"B":["browser"],"C":["phone","browser"]}}
+}

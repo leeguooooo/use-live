@@ -1,0 +1,40 @@
+{
+  "first_settings": {
+    "target": "demo-1",
+    "bundle": "com.apple.Preferences",
+    "titles": [
+      "设置",
+      "設定",
+      "Settings"
+    ],
+    "markers": [
+      "Wi-Fi",
+      "无线局域网",
+      "蓝牙",
+      "Bluetooth",
+      "通用",
+      "General",
+      "一般",
+      "电池"
+    ]
+  },
+  "second_settings": {
+    "target": "demo-2",
+    "bundle": "com.apple.Preferences",
+    "titles": [
+      "设置",
+      "設定",
+      "Settings"
+    ],
+    "markers": [
+      "Wi-Fi",
+      "无线局域网",
+      "蓝牙",
+      "Bluetooth",
+      "通用",
+      "General",
+      "一般",
+      "电池"
+    ]
+  }
+}

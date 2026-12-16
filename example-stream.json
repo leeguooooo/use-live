@@ -1,0 +1,1 @@
+{"phone":{"kind":"iphone","target":"demo-phone","status":true},"browser":{"kind":"chrome","target":"demo-browser","wait_change_ms":1000,"samples":5}}

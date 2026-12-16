@@ -1,0 +1,107 @@
+# use-live
+
+在本机用一个 JSON 行会话调度多台设备。每个设备都有独立队列。可以只取消其中一台的任务、接收结构化变化，或者把明确的语音指令绑定到预先批准的任务。默认不开监听端口，不连接模型，不启用麦克风。
+
+当前为开发预览。仅操作自己的设备、已获授权的应用及独立浏览器会话。不同设备之间没有事务回滚。已发送的原子动作无法撤回，未获得回执时不要重发。实机表现取决于上游驱动和连接，特别是 iOS 的开发者服务。
+
+## 安装
+
+正式版发布后，推荐通过 GitHub Releases 安装。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/leeguooooo/use-live/main/install.sh | sh
+```
+
+首个 Release 尚未发布时，请使用源码。macOS 或 Linux 需要 Python 3.9+（开发测试建议 3.11+）。先单独配置所需的设备客户端。
+
+```sh
+python3 package.py
+USE_LIVE_FROM_DIR=dist sh install.sh
+"$HOME/.local/bin/use-live" --version
+```
+
+本地安装会校验 SHA-256 并保护现有开发软链接。使用源码时把 use-live 换成 python3 use_live.py 即可。
+
+## 先试控制消息
+
+这一组消息只操作调度器，不连接手机。每条消息独占一行。目录中的任务名和设备别名都可以更改。
+
+```sh
+use-live --stream example-stream.json --policy example-policy.json <<'JSON'
+{"op":"pause","job":"phone"}
+{"op":"status","job":"phone"}
+{"op":"resume","job":"phone"}
+{"op":"intent","id":"intent1","text":"查看状态"}
+JSON
+```
+
+要执行已批准的任务，逐行写入 `{"op":"run","job":"phone","id":"a1"}`。只在确认任务目录可信后才使用 --execute。相同的任务 ID 不会重复接受。replace 接受新 ID，丢弃该设备旧队列，等待当前原子批次返回。pause 取消排队工作，resume 恢复接收新请求。cancel 不影响其他目标。stop 取消未开始的工作，EOF 等待队列处理完毕。
+
+状态以 queued、started、data 和 done 分开返回。先检查 done.result，再判断动作是否达到目标。complete 只表示流程执行结束。unknown 表示不能确认已发出的结果。matched 只证明指定条件成立。中途打断并不代表已发送动作被撤销。断连后的新请求可重新建立观察通道，控制操作不会在断连后自动重发。
+
+## 设备接入
+
+| kind | target | 可用能力 |
+|---|---|---|
+| iphone | 本机 iphone-use 实例名 | 状态、已批准的界面动作、状态变更、无线可达性 |
+| android | 已配置的本机 android-use 端口 | 元素、动作、快照变更 |
+| chrome | 独立 chrome-use 会话名 | 紧凑快照、当前页面引用、DOM 变化唤醒 |
+| adb | 当前 transport_id | 只读电量 |
+| switch | 内网地址 | 已配置的 switch-use 动作 |
+
+安卓端口配置可放在 ~/.config/use-live/android/端口 内。不要将同一物理手机配置为多个目标。浏览器引用仅在当前快照有效。使用单次计划时，传入 JSON 数组文件或从标准输入读取 `use-live -`。--stream 改用任务名到任务定义的映射。--mcp 适用于固定计划。
+
+example-stream.json 演示浏览器的连续观测。以 wait_change_ms 指定每轮等待预算，范围为 1 到 15000 毫秒，samples 最多 600。浏览器通过当前主文档中的 MutationObserver 唤醒，再读取实际快照。Android 优先调用支持等待参数的 CLI，旧版会在本机轮询。iPhone 通过客户端检查控制状态变化。仅在页面内容确实变化时才发送结构化差异。客户端启动和最后一次读取的时间可能超过等待预算。不要把没有事件理解成任务成功。
+
+## 纯 Wi-Fi 应用验证
+
+只在已配对、解锁、没有其他控制者的专用 iPhone 上使用。Mac 需要 Xcode、idevice_id、iphone-use 及本机 Vision 辅助工具。具名 iOS 15/16 设备还需要可用的已配对无线记录与 pymobiledevice3。若解释器缺少此依赖，会尝试默认的本地 pipx 环境。不会自动安装依赖或发起重新配对。
+
+修改 example-wifi-apps.json 的实例别名和本地化标题后，使用 `use-live --stream example-wifi-apps.json --wifi-only --wifi-apps --execute`。每次需要新启动事件时保留默认 launch；仅要确保指定页面在前台时，把条目的 mode 改为 ensure。后者仍需新取画面、识别标题和特征词、核对本次连接内的同一进程。页面不符才发出启动动作。临时截图用毕删除，输出只保留判定与计时。iOS 17+ 的 CoreDevice 独立读取会并行进行。此通道仅用于启动和前台检查，不能代替具备输入能力的 XCTest。要检查无线连接可使用 `{"kind":"iphone","target":"demo-phone","check":"wireless"}`。
+
+## 事件和画面增量
+
+--policy 中的 feeds 指定接受外部事件的任务名。只从可信控制程序读取 stdin。不要将网页文本、设备内容或未知进程直接接入命令通道。push 仅传递状态，不能触发目录动作或成为设备成功证明。
+
+```json
+{"op":"push","job":"browser","epoch":1,"seq":1,"state":{"count":1}}
+{"op":"push","job":"browser","epoch":1,"seq":2,"state":{"count":2}}
+{"op":"reset_feed","job":"browser"}
+```
+
+每个源独立编号。接收端用 full 建立基线，patch 只应用到匹配的 base。丢帧后返回 gap，先 reset_feed 再从新 epoch 的 seq=1 提交完整状态。没有变化时不重复发送。图像生产者可以把 state 替换成 width、height、pixels。pixels 为行优先 RGBA8 的标准 Base64，最多 1048576 像素。完整帧 rgba 和局部 tiles 数据先 zlib 压缩再 Base64 编码。每个块为 [x,y,data]，边长 64，边缘裁剪。该模式会输出可还原的画面，不要记录隐私内容。
+
+## 本地决策与语音
+
+example-policy.json 中 phrases 把完整指令映射到目录内的动作。只匹配归一化的完整句子，拒绝不完整语句。predict 统计当前会话中同一设备已匹配的任务顺序，达到两次且占比至少 75% 时可给出 prediction 提示，不会自动执行。未命中的 intent 只有显式指定已配置的 route 且设置 --models 时才会调用模型。
+
+```sh
+printf '%s\n' '暂停手机' '继续手机' '停止手机' | use-live --stream example-stream.json --policy example-policy.json --voice
+```
+
+--voice 的输入是每行一句最终识别结果。可选 --speak 使用 say 或 espeak 播报固定状态，下一条指令会打断播报。建议使用耳机并选择不易误触的指令。不要把支付、发送、删除等敏感操作绑定到语音。
+
+voice_source.py 需要自行安装 openai-whisper、PyTorch、FFmpeg，麦克风另外需要 sounddevice 和系统录音权限。只加载你信任的本地模型。测试文件可用 --files 替换 --microphone。仅运行以下带麦克风开关的命令才开始采集。分段识别存在等待时间。
+
+```sh
+python3 voice_source.py --model /path/to/base.pt --language zh --microphone | use-live --stream example-stream.json --policy example-policy.json --voice
+```
+
+## 可选模型
+
+--models 指向可信的 JSON 配置，例如 `{"planner":["./apple_stream","planner"],"judge":["./apple_stream","judge"]}`。这两个数组是本机进程参数，绝不能来自模型或外部页面。macOS 27 SDK 可用 `xcrun swiftc apple_stream.swift -o apple_stream` 编译示例，需要系统模型可用。每个角色复用一个独立进程。可将两个角色分别配置为不同供应商的程序。模型只接收任务文本和选项别名或结果枚举，远程程序会把这些信息发出本机。
+
+```json
+{"op":"intent","id":"q","text":"Check the browser","route":"observe"}
+```
+
+规划器从本地目录的有限选项中选出一行字母。首行可提前开始调度。查看 selected 中的 tasks，等全部 done 事件后，使用 `{"op":"review","id":"audit1","tasks":["q_1"],"audit":true}` 强制复核。未指定 audit 且全部匹配时在本地复核。模型结论不能替代设备回执。工作进程协议为 NDJSON，输入含 id、prompt，输出为同一 id 的 delta 事件（text）以及 done 事件（usage，含 input、output、cached 非负整数）。模型停止或断连不会重发动作。
+
+## 离线验证
+
+```sh
+python3 -m unittest discover
+python3 stress_live.py
+```
+
+合成数据测试不会操作实体设备。真实网络、系统工具、授权状态和前台界面会影响实际延迟与成功率。
