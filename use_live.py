@@ -17,7 +17,7 @@ from concurrent import futures
 from pathlib import Path
 
 
-VERSION = "0.11.0"
+VERSION = "0.11.1"
 
 
 def encode(obj):

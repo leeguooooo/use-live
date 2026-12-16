@@ -21,7 +21,7 @@ TOOLS = {
     "memory-use": (
         "context",
         "Recall previous decisions",
-        "记忆|memory-ues|上次|之前|偏好|历史决定|容灾|runbook|recall|memory|previous|last time",
+        "记忆|memory-ues|上次|之前|偏好|历史决定|容灾|发版|发布新版本|发个新版本|发布到github|账单锁|github actions|gh release|gh run|github release|runbook|recall|memory|previous|last time",
     ),
     "profile-use": (
         "personal",
@@ -259,11 +259,83 @@ def check(name, query=None):
         return dict(tool=name, state="unavailable")
 
 
+def local_hint(task, session):
+    """An explicit machine opt-in, independent from private note and vault checks."""
+    if os.environ.get("MEMORY_USE_RECALL_OFF"):
+        return None
+    state = (
+        Path(
+            os.environ.get(
+                "MEMORY_USE_STATE_DIR", Path.home() / ".local/state/memory-use"
+            )
+        )
+        / "recall"
+    )
+    try:
+        if not (state / "allow-family").is_file():
+            return None
+        import socket
+        import stat
+
+        info = state.lstat()
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_mode & 0o077
+        ):
+            return None
+        path = state / "hint.sock"
+        st = path.lstat()
+        if (
+            not stat.S_ISSOCK(st.st_mode)
+            or st.st_uid != os.getuid()
+            or st.st_mode & 0o077
+        ):
+            return None
+        deadline = time.monotonic() + 0.009
+        payload = live.encode(
+            dict(
+                hook_event_name="hint", prompt=task, session_id=session, cwd=os.getcwd()
+            )
+        ).encode()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(0.003)
+            conn.connect(str(path))
+            conn.sendall(payload)
+            conn.shutdown(socket.SHUT_WR)
+            raw = bytearray()
+            while len(raw) < 2048:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                conn.settimeout(remaining)
+                block = conn.recv(2048)
+                if not block:
+                    break
+                raw.extend(block)
+        if not raw or len(raw) >= 2048:
+            return None
+        obj = json.loads(raw)
+        hint = obj.get("hint") if isinstance(obj, dict) else None
+        if (
+            isinstance(hint, str)
+            and hint.isprintable()
+            and 0 < len(hint.encode()) <= 200
+        ):
+            return hint
+    except (AttributeError, OSError, TypeError, ValueError, RecursionError):
+        pass
+    return None
+
+
 class Family(PlanTool):
     def __init__(self, allow=(), jobs=None):
         super().__init__([], threading.Event())
         self.jobs = jobs
         self.cached = None
+        self.session = (
+            os.environ.get("CODEX_THREAD_ID") or "family-" + os.urandom(12).hex()
+        )
         self.allow = set(allow)
         live.require(self.allow <= CHECKS.keys())
 
@@ -312,6 +384,19 @@ class Family(PlanTool):
         if name in ("family_route", "family_preflight"):
             live.require(set(a) == {"task"})
             result = route(a["task"], self.devices())
+            hint = local_hint(a["task"], self.session)
+            if hint:
+                result["memory_hint"] = hint
+                if not any(item["tool"] == "memory-use" for item in result["steps"]):
+                    result["steps"].insert(
+                        0,
+                        dict(
+                            tool="memory-use",
+                            available=True,
+                            purpose="Verify relevant local guidance",
+                        ),
+                    )
+                    result["needs_clarification"] = False
             selected = [
                 x["tool"]
                 for x in result["steps"]
@@ -335,7 +420,9 @@ class Family(PlanTool):
                     and "android-use" in kinds
                 ]
             result["next"] = (
-                "clarify_goal"
+                "verify_hint"
+                if hint and len(result["steps"]) == 1
+                else "clarify_goal"
                 if result["needs_clarification"]
                 else "resolve_missing"
                 if result["missing"]

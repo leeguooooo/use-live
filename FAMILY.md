@@ -71,3 +71,7 @@ use-live family panel
 - live_run 默认等待 200 毫秒，live_status 默认立即返回。wait_ms 上限 1500 毫秒。finished=false 时继续查询。live_cancel 不带 job 会取消整批的剩余工作。不能撤销已发出的动作。中断后要核对 issued 和 acknowledged。
 - 所有任务结束后调用 live_release 释放目录占用的设备和连接。旧 ID 仍然有效。unknown、interrupted 等不确定结果不得重新提交动作；先检查设备。MCP 调用本身成功不表示每台设备都通过验证。complete 代表完成，matched 才代表条件匹配。
 - 输出仅包含运行摘要、有限布尔证据和本机汇总值，不回传原始页面内容。请使用可解释且不含私人信息的目录别名。
+
+## 主动记忆提示
+
+可选的 memory-use 快速版启用后，family_route 和 family_preflight 通过本机私有 Unix 套接字询问当前任务是否有匹配的简短提示。没有 allow-family 本地开关时不会查询。提示不是授权，不替代真实状态检查。next 为 verify_hint 时先验证提醒中的前提，有必要再深入检索。同一进程内相同会话和项目不重复注入。显式全文查询权限不变。设置 MEMORY_USE_RECALL_OFF=1 可为当前进程停用该通道。

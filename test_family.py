@@ -141,3 +141,21 @@ class FamilyTests(unittest.TestCase):
         self.assertEqual(
             len(json.loads(result[2]["result"]["content"][0]["text"])["steps"]), 3
         )
+
+    def test_release_advisory(self):
+        s = f.Family()
+        with patch.object(f, "local_hint", return_value="Check the build host") as h:
+            for op in ["family_route", "family_preflight"]:
+                result = s.call(op, {"task": "GitHub Actions 账单锁定，怎么发版"})
+                self.assertEqual(result["steps"][0]["tool"], "memory-use")
+                self.assertEqual(result["memory_hint"], "Check the build host")
+                self.assertFalse(result["executed"])
+            self.assertEqual(h.call_count, 2)
+
+    def test_no_background_hook_by_default(self):
+        with (
+            patch("socket.socket") as opened,
+            patch.dict(os.environ, {"MEMORY_USE_STATE_DIR": str(self.home)}),
+        ):
+            self.assertIsNone(f.local_hint("release", "demo"))
+            opened.assert_not_called()
