@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
+from mcp_jobs import Jobs, RequestError
 import unicodedata
 import use_live as live
 from mcp_live import PlanTool
@@ -258,38 +260,117 @@ def check(name, query=None):
 
 
 class Family(PlanTool):
-    def __init__(self, allow=()):
+    def __init__(self, allow=(), jobs=None):
         super().__init__([], threading.Event())
+        self.jobs = jobs
+        self.cached = None
         self.allow = set(allow)
         live.require(self.allow <= CHECKS.keys())
 
+    def devices(self, refresh=False):
+        now = time.monotonic()
+        if refresh or self.cached is None or now - self.cached[0] >= 15:
+            self.cached = (now, inventory())
+        return self.cached[1]
+
     def call(self, name, a):
-        live.require(isinstance(a, dict))
+        live.require(isinstance(a, dict) and isinstance(name, str))
+        if self.jobs and name in (
+            "live_run",
+            "live_status",
+            "live_cancel",
+            "live_release",
+        ):
+            return self.jobs.call(name, a)
         if name == "family_discover":
-            live.require(not a)
-            return dict(tools=inventory())
+            live.require(
+                set(a) <= {"query", "detail", "refresh"}
+                and type(a.get("detail", False)) is bool
+                and type(a.get("refresh", False)) is bool
+            )
+            rows = self.devices(a.get("refresh", False))
+            if "query" in a:
+                query = a["query"]
+                live.require(isinstance(query, str) and 1 <= len(query.strip()) <= 128)
+                hits = {x["tool"] for x in route(query, rows)["steps"]}
+                rows = [
+                    r
+                    for r in rows
+                    if r["name"] in hits
+                    or query.strip().casefold()
+                    in " ".join([r["name"], r["summary"], r["group"]]).casefold()
+                ]
+            result = dict(
+                tools=rows
+                if a.get("detail")
+                else [dict(name=r["name"], available=r["available"]) for r in rows],
+                enabled_checks=sorted(self.allow),
+            )
+            if self.jobs:
+                result["jobs"] = self.jobs.describe()
+            return result
         if name in ("family_route", "family_preflight"):
             live.require(set(a) == {"task"})
-            result = route(a["task"], inventory())
+            result = route(a["task"], self.devices())
+            selected = [
+                x["tool"]
+                for x in result["steps"]
+                if x["tool"] in self.allow and x["tool"] != "memory-use"
+            ]
+            for step in result["steps"]:
+                if step["tool"] not in self.allow:
+                    step.pop("check", None)
             if name == "family_preflight":
-                selected = [
-                    x["tool"]
-                    for x in result["steps"]
-                    if x["tool"] in self.allow and x["tool"] != "memory-use"
-                ]
                 with ThreadPoolExecutor(max_workers=3) as pool:
                     result["checks"] = list(pool.map(check, selected))
                 result["executed"] = bool(selected)
+            if self.jobs:
+                kinds = {item["tool"] for item in result["steps"]}
+                result["candidate_jobs"] = [
+                    j
+                    for j in self.jobs.describe()
+                    if j["kind"] in kinds
+                    or j["kind"] + "-use" in kinds
+                    or j["kind"] == "adb"
+                    and "android-use" in kinds
+                ]
+            result["next"] = (
+                "clarify_goal"
+                if result["needs_clarification"]
+                else "resolve_missing"
+                if result["missing"]
+                else "review_jobs"
+                if result.get("candidate_jobs")
+                else "family_preflight"
+                if name == "family_route" and selected
+                else "review_checks"
+                if result.get("checks")
+                else "use_listed_skills"
+            )
             return result
         if name == "family_check":
-            live.require(set(a) <= {"tool", "query"} and a["tool"] in self.allow)
+            live.require(set(a) <= {"tool", "query"})
+            if a.get("tool") not in self.allow:
+                raise RequestError(
+                    "not_enabled",
+                    "Use family_discover to see enabled_checks. Host opt-in required.",
+                )
             return check(a["tool"], a.get("query"))
-        raise ValueError()
+        raise RequestError("unknown_tool", "Use tools/list to see the available tools.")
+
+    def respond(self, ok, data):
+        r = self.reply(ok, live.encode(data))
+        if self.protocol == "2025-06-18":
+            r["structuredContent"] = data
+        return r
 
     def invoke(self, method, params):
         if method == "initialize":
             result = super().invoke(method, params)
             result["serverInfo"]["name"] = "use-live-family"
+            result["instructions"] = (
+                "Start with family_route for a goal. family_discover lists installed adapters and allowed jobs. Planning does not run tasks. Never retry an uncertain action."
+            )
             return result
         if method not in ("tools/list", "tools/call"):
             return super().invoke(method, params)
@@ -297,7 +378,7 @@ class Family(PlanTool):
         if method == "tools/list":
             tools = []
 
-            def add(name, description, properties, required):
+            def add(name, description, properties, required, read=True):
                 tools.append(
                     dict(
                         name=name,
@@ -308,20 +389,24 @@ class Family(PlanTool):
                             required=required,
                             additionalProperties=False,
                         ),
-                        annotations=dict(readOnlyHint=True, destructiveHint=False),
+                        annotations=dict(readOnlyHint=read, destructiveHint=not read),
                     )
                 )
 
             add(
                 "family_discover",
-                "List installed local use tools and skills without executing them.",
-                {},
+                "Find local tools by task, name or category. Compact by default. Use detail for adapter types, refresh after installing.",
+                dict(
+                    query=dict(type="string", minLength=1, maxLength=128),
+                    detail=dict(type="boolean"),
+                    refresh=dict(type="boolean"),
+                ),
                 [],
             )
             target = {"task": dict(type="string", minLength=1, maxLength=1024)}
             add(
                 "family_route",
-                "Plan a local workflow for forms, memory, messages, parcel tracking or multiple devices. No execution. Omit private details.",
+                "Start here for cross-app tasks, forms, memory, parcel tracking and multiple devices (查快递、填表、手机协作). Returns ordered steps and matching approved job names. No execution. Omit private details.",
                 target,
                 ["task"],
             )
@@ -342,14 +427,32 @@ class Family(PlanTool):
                         target,
                         ["task"],
                     )
+            if self.jobs:
+                self.jobs.schemas(add)
             return dict(tools=tools)
         try:
             if params["name"] == "family_preflight":
                 live.require(bool(self.allow - {"memory-use"}))
             data = self.call(params["name"], params.get("arguments", {}))
-            return self.reply(True, live.encode(data))
+            return self.respond(True, data)
+        except RequestError as err:
+            return self.respond(False, dict(code=err.code, next=err.hint))
+        except (RuntimeError, OSError, ImportError, subprocess.SubprocessError):
+            return self.respond(
+                False,
+                dict(
+                    code="unavailable",
+                    next="Check device readiness and ownership. Do not repeat actions.",
+                ),
+            )
         except (KeyError, TypeError, ValueError):
-            return self.reply(False, "Not permitted or invalid arguments")
+            return self.respond(
+                False,
+                dict(
+                    code="invalid_arguments",
+                    next="Check tools/list. Invoke only supported parameters.",
+                ),
+            )
 
 
 def panel():
@@ -370,7 +473,17 @@ def main(argv):
     p.add_argument("value", nargs="?")
     p.add_argument("--allow", choices=sorted(CHECKS), action="append", default=[])
     p.add_argument("--query")
+    p.add_argument("--catalog", help="trusted job aliases for the MCP server")
+    p.add_argument("--execute", action="store_true")
+    p.add_argument("--wifi-only", action="store_true")
+    p.add_argument("--wifi-apps", action="store_true")
     a = p.parse_args(argv)
+    if (a.catalog and a.action != "mcp") or (
+        not a.catalog and (a.execute or a.wifi_only or a.wifi_apps)
+    ):
+        p.error("use mcp --catalog FILE to enable jobs")
+    if a.wifi_apps and not (a.execute and a.wifi_only):
+        p.error("--wifi-apps requires --execute and --wifi-only")
     if a.action == "panel":
         if sys.platform != "darwin":
             p.error("panel requires macOS")
@@ -378,11 +491,39 @@ def main(argv):
     if a.action == "mcp":
         if a.value or a.query:
             p.error("unexpected argument")
-        server = Family(a.allow)
-        for line in sys.stdin:
-            reply = server.handle(line)
-            if reply is not None:
-                print(live.encode(reply), flush=True)
+        if a.wifi_apps:
+            live.wifi_interpreter()
+        try:
+            jobs = (
+                Jobs(
+                    json.loads(Path(a.catalog).read_text()),
+                    a.execute,
+                    a.wifi_only,
+                    a.wifi_apps,
+                )
+                if a.catalog
+                else None
+            )
+        except (TypeError, ValueError, OSError, KeyError, RecursionError):
+            p.error("invalid catalog or unauthorized actions")
+        server = Family(a.allow, jobs)
+        import signal
+
+        def interrupt(*_):
+            raise KeyboardInterrupt()
+
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, interrupt)
+        try:
+            for line in sys.stdin:
+                reply = server.handle(line)
+                if reply is not None:
+                    print(live.encode(reply), flush=True)
+        except (BrokenPipeError, KeyboardInterrupt):
+            pass
+        finally:
+            if jobs:
+                jobs.close()
         return 0
     try:
         if a.action == "check":

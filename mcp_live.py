@@ -13,15 +13,20 @@ class PlanTool:
         self.action = any(job.get("steps") for job in plan)
         self.consumed = False
         self.ready = False
+        self.protocol = "2025-06-18"
         self.adb_ids = None
 
     def invoke(self, method, params):
         if method == "initialize":
             self.ready = True
+            version = params.get("protocolVersion")
+            self.protocol = (
+                version
+                if version in ("2024-11-05", "2025-03-26", "2025-06-18")
+                else "2025-06-18"
+            )
             return dict(
-                protocolVersion="2025-06-18"
-                if params.get("protocolVersion") != "2024-11-05"
-                else "2024-11-05",
+                protocolVersion=self.protocol,
                 capabilities=dict(tools={}),
                 serverInfo=dict(name="use-live", version=live.VERSION),
             )
@@ -147,7 +152,7 @@ class PlanTool:
             reply["result"] = self.invoke(msg["method"], msg.get("params", {}))
         except json.JSONDecodeError:
             reply["error"] = dict(code=-32700, message="Parse error")
-        except ValueError:
+        except (KeyError, TypeError, ValueError, RecursionError):
             reply["error"] = dict(code=-32602, message="Invalid request or arguments")
         except NotImplementedError:
             reply["error"] = dict(code=-32601, message="Method not found")

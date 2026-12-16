@@ -16,3 +16,5 @@ Route results are suggestions. A discovered program or skill may still need perm
 - For multi-device tasks, identify each target and check ownership. Use an approved use-live plan. Do not retry an unconfirmed action.
 
 The optional family_check and family_preflight methods report only readiness. A successful readiness check is not a completed workflow. Confirm the actual outcome through each authorized tool and describe anything still pending.
+
+If the server lists live_run, look for candidate_jobs in family_route. Confirm the configured alias and the requested operation agree. Choose at most one job per device and a unique run_id. Reuse that ID and the same ordered jobs to retrieve a response lost within this session. Poll live_status when finished is false. Use live_cancel for the selected job only when the user redirects or stops it. Release idle connections using live_release after the last job. Never issue a second action for an unknown outcome, including across restarts. Read individual states before reporting success. Use family_discover with query for focused results and refresh after installing new tools.

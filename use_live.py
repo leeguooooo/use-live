@@ -17,7 +17,7 @@ from concurrent import futures
 from pathlib import Path
 
 
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 
 
 def encode(obj):
@@ -1221,7 +1221,26 @@ def inventory():
     return results
 
 
+def wifi_interpreter():
+    # Only this opt-in driver needs the local optional iOS dependency.
+    import importlib.util
+
+    py = Path.home() / ".local/pipx/venvs/pymobiledevice3/bin/python"
+    if (
+        importlib.util.find_spec("pymobiledevice3") is None
+        and py.is_file()
+        and os.access(py, os.X_OK)
+        and Path(sys.executable) != py
+        and Path(sys.prefix) != py.parent.parent
+    ):
+        os.execv(str(py), [str(py), "-E", *sys.argv])
+
+
 def main():
+    if sys.argv[1:2] == ["mcp"] or sys.argv[1:] == ["--mcp"]:
+        from family import main as family_main
+
+        return family_main(["mcp", *sys.argv[2:]])
     if sys.argv[1:2] == ["family"]:
         from family import main as family_main
 
@@ -1245,7 +1264,7 @@ def main():
     parser.add_argument(
         "--mcp",
         action="store_true",
-        help="serve a fixed JSON plan as one stdio MCP tool",
+        help="serve discovery or a fixed JSON plan over stdio. See use-live mcp --help",
     )
     parser.add_argument(
         "--events",
@@ -1300,18 +1319,7 @@ def main():
         if args.devices or args.events or args.mcp or not args.plan or args.plan == "-":
             parser.error("--stream requires a catalog file and a dedicated stdin")
         if args.wifi_apps:
-            # Only this opt-in driver needs the local optional iOS dependency.
-            import importlib.util
-
-            py = Path.home() / ".local/pipx/venvs/pymobiledevice3/bin/python"
-            if (
-                importlib.util.find_spec("pymobiledevice3") is None
-                and py.is_file()
-                and os.access(py, os.X_OK)
-                and Path(sys.executable) != py
-                and Path(sys.prefix) != py.parent.parent
-            ):
-                os.execv(str(py), [str(py), "-E", *sys.argv])
+            wifi_interpreter()
         from live_stream import serve
 
         return serve(

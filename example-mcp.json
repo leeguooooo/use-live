@@ -1,0 +1,4 @@
+{
+  "mac_health": {"kind":"thermo","target":"local"},
+  "mac_monitor": {"kind":"thermo","target":"local","samples":6,"interval":5}
+}

@@ -1,4 +1,4 @@
-# Use Live Family · 0.10 开发预览
+# Use Live Family · 0.11 开发预览
 
 安装后，先用以下命令规划。use 管理器有 live 路由时，也可以写成 use live family。
 
@@ -48,3 +48,26 @@ use-live family panel
 ```
 
 面板的任务框、生成步骤、复制步骤和刷新按钮带有可访问名称。它可以被支持 macOS 界面操作的助手使用。面板仅规划，复制时只复制步骤和工具名。请避免把敏感内容写入任务框。窗口不授予助手任何新增的设备或数据权限。面板为本机构建，未公证。
+
+## MCP 任务接口
+
+`use-live mcp` 与 `use-live family mcp` 默认只开放两个规划工具。客户端已有的 `use-live --mcp plan.json` 仍提供原来的单个 live_plan。工具返回可解析的 JSON 文本。支持 2025-06-18 的客户端还会收到 structuredContent。较旧的 2025-03-26 和 2024-11-05 客户端按其请求版本握手。
+
+1. 优先用 `family_route({"task":"检查 Mac 的内存压力"})`。它只生成计划，不执行命令。next 提示下一步，candidate_jobs 只列出当前服务配置的同类任务，仍须核对任务是否符合意图。
+2. 要确认安装情况，用 `family_discover({"query":"手机"})`。不指定 query 返回精简清单。detail=true 附带适配方式。只缓存工具清单 15 秒，refresh=true 强制刷新，不缓存检查结果。
+3. 启动时用 `use-live mcp --catalog /absolute/path/example-mcp.json` 启用预设任务。示例依赖 thermo，命令只返回汇总状态。更换目录后重启 MCP 进程。
+
+以下为 tools/call 的工具名与参数示例。
+
+```json
+{"name":"live_run","arguments":{"jobs":["mac_monitor"],"run_id":"health1","wait_ms":100}}
+{"name":"live_status","arguments":{"run_id":"health1","wait_ms":500}}
+{"name":"live_cancel","arguments":{"run_id":"health1","job":"mac_monitor"}}
+{"name":"live_release","arguments":{}}
+```
+
+- 任务由本地目录定义。调用者只能选别名，不能传入新目标、命令或动作。默认只读。允许预设动作需要服务端显式加 --execute。Wi-Fi 应用目录需要同时使用 --wifi-apps --wifi-only --execute。
+- 每批最多 8 个不同目标，每个目标最多一个任务。整组预检冲突会拒绝提交，已运行的跨设备任务无法回滚。run_id 以字母开头，最多 36 个英文字母、数字、下划线或连字符。相同会话和同一 ID、同一任务顺序只会返回已有结果。ID 不跨进程持久化。最多保留 512 批。
+- live_run 默认等待 200 毫秒，live_status 默认立即返回。wait_ms 上限 1500 毫秒。finished=false 时继续查询。live_cancel 不带 job 会取消整批的剩余工作。不能撤销已发出的动作。中断后要核对 issued 和 acknowledged。
+- 所有任务结束后调用 live_release 释放目录占用的设备和连接。旧 ID 仍然有效。unknown、interrupted 等不确定结果不得重新提交动作；先检查设备。MCP 调用本身成功不表示每台设备都通过验证。complete 代表完成，matched 才代表条件匹配。
+- 输出仅包含运行摘要、有限布尔证据和本机汇总值，不回传原始页面内容。请使用可解释且不含私人信息的目录别名。
