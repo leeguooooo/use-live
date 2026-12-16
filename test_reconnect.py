@@ -78,3 +78,26 @@ class Recovery(unittest.TestCase):
         old.close.assert_called_once()
         new.close.assert_called_once()
         new.launch.assert_not_called()
+
+    @patch("wifi_apps.subprocess.check_output", return_value="second-id\n")
+    @patch("wifi_apps.identity", side_effect=["one-id", "second-id"])
+    def test_wired_batch_rejected_before_traffic(self, identity, cabled):
+        with self.assertRaises(wifi_apps.WiredTarget):
+            wifi_apps.bind([dict(target="a"), dict(target="b")])
+
+    def test_output_disconnected_discards_before_input(self):
+        dev = Mock()
+
+        def fail(row):
+            raise BrokenPipeError()
+
+        with live_stream.Stream(
+            {"a": dict(kind="iphone", target="qa-output", steps=[dict(kind="back")])},
+            True,
+            fail,
+            lambda _: dev,
+        ) as s:
+            s.command(dict(op="run", id="job", job="a"))
+            self.assertTrue(s.output_closed)
+            self.assertTrue(s.closing)
+        dev.request.assert_not_called()

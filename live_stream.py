@@ -267,6 +267,7 @@ class Stream:
         self.wifi = None
         self.apps = None
         self.output = output
+        self.output_closed = False
         self.closing = False
         self.failed = False
         self.cv = threading.Condition()
@@ -283,7 +284,18 @@ class Stream:
         self.t0 = time.monotonic()
 
     def emit(self, row):
-        self.output(dict(at_ms=round((time.monotonic() - self.t0) * 1000, 2), **row))
+        if self.output_closed:
+            return
+        try:
+            self.output(
+                dict(at_ms=round((time.monotonic() - self.t0) * 1000, 2), **row)
+            )
+        except BrokenPipeError:
+            with self.cv:
+                self.output_closed = self.failed = self.closing = True
+                for lane in self.lanes.values():
+                    lane.discard()
+                self.cv.notify_all()
 
     def event(self, w, event, **values):
         if event == "done":
@@ -400,7 +412,14 @@ def serve(
 
     def out(msg):
         with lock:
-            print(live.encode(msg), flush=True)
+            try:
+                print(live.encode(msg), flush=True)
+            except BrokenPipeError:
+                import os
+
+                with open(os.devnull, "w") as sink:
+                    os.dup2(sink.fileno(), sys.stdout.fileno())
+                raise
             if feedback:
                 feedback.event(msg)
 
@@ -417,11 +436,15 @@ def serve(
         jobs = json.loads(Path(path).read_text())
         if wifi_apps:
             live.require(execute and wifi_only)
-            from wifi_apps import prepare, bind
+            from wifi_apps import prepare, bind, WiredTarget
 
             specs = jobs
             jobs = prepare(specs)
-            bind(catalog_check(jobs, execute))
+            try:
+                bind(catalog_check(jobs, execute))
+            except WiredTarget:
+                out(dict(event="wired_target_refused", issued=False))
+                return 2
         if wifi_only:
             live.require(
                 all(j["kind"] == "iphone" for j in catalog_check(jobs, execute))
@@ -450,8 +473,12 @@ def serve(
                     from live_hub import Hub
 
                     handler = Hub(engine, router, json.loads(Path(policy).read_text()))
-                out(dict(event="ready", version=live.VERSION))
+                engine.emit(dict(event="ready", version=live.VERSION))
+                if engine.output_closed:
+                    return 1
                 for num, line in enumerate(sys.stdin, 1):
+                    if engine.output_closed:
+                        break
                     try:
                         live.require(
                             len(line) <= (6000000 if policy and not voice else 65536)

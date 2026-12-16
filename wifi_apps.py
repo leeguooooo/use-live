@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import re
+import subprocess
 import use_live as live
 from wifi_guard import identity, RouteError
 from wifi_settings import ParallelSettings, TITLE, MENU
@@ -56,9 +57,19 @@ def legacy(name):
     )
 
 
+class WiredTarget(RouteError):
+    pass
+
+
 def bind(plan):
     names = [job["target"] for job in plan]
-    live.require(len(set(map(identity, names))) == len(names))
+    serials = set(map(identity, names))
+    live.require(len(serials) == len(names))
+    wired = subprocess.check_output(
+        ["idevice_id", "-l"], text=True, timeout=5
+    ).splitlines()
+    if serials.intersection(wired):
+        raise WiredTarget("wireless batch includes a wired target")
     if any(map(legacy, names)):
         from legacy_settings import Legacy
 
