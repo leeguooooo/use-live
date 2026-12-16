@@ -8,7 +8,8 @@ from pathlib import Path
 import subprocess
 import threading
 import time
-from pymobiledevice3.lockdown import create_using_tcp
+from pymobiledevice3.lockdown import TcpLockdownClient, SERVICE_PORT
+from pymobiledevice3.service_connection import ServiceConnection
 from pymobiledevice3.pair_records import get_usbmux_pairing_record
 from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
 from pymobiledevice3.services.dvt.instruments.process_control import ProcessControl
@@ -17,6 +18,46 @@ from pymobiledevice3.services.dvt.instruments.device_info import DeviceInfo
 from wifi_guard import identity, RouteError, ensure_legacy_idle
 from wifi_settings import Settings
 import use_live as live
+
+
+class WirelessClient(TcpLockdownClient):
+    """Budget for slow wireless dials without changing the SDK's global defaults."""
+
+    dial_seconds = 12
+
+    async def create_service_connection(self, port, ssl_context=None, strip_ssl=False):
+        return await ServiceConnection.create_using_tcp(
+            self.hostname,
+            port,
+            keep_alive=True,
+            create_connection_timeout=self.dial_seconds,
+            ssl_context=ssl_context,
+            strip_ssl=strip_ssl,
+        )
+
+    @classmethod
+    async def open_paired(cls, host, serial):
+        record = await get_usbmux_pairing_record(serial)
+        if not record:
+            raise RouteError("no local pairing")
+        service = await ServiceConnection.create_using_tcp(
+            host,
+            SERVICE_PORT,
+            keep_alive=True,
+            create_connection_timeout=cls.dial_seconds,
+        )
+        try:
+            return await cls.create(
+                service,
+                hostname=host,
+                identifier=serial,
+                autopair=False,
+                keep_alive=True,
+                pair_record=record,
+            )
+        except BaseException:
+            await service.close()
+            raise
 
 
 class Legacy(Settings):
@@ -71,12 +112,7 @@ class Legacy(Settings):
             raise RouteError("heartbeat stopped " + type(self.hb.exception()).__name__)
 
     async def connect(self):
-        client = await create_using_tcp(
-            str(self.addr),
-            identifier=self.serial,
-            autopair=False,
-            pair_record=await get_usbmux_pairing_record(self.serial),
-        )
+        client = await WirelessClient.open_paired(str(self.addr), self.serial)
         self.stack.push_async_callback(client.close)
         if not client.paired and not await client.validate_pairing():
             raise RouteError("not paired")
