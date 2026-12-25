@@ -199,8 +199,16 @@ class ClientTests(Case):
         self.assertEqual(err.exception.code, "busy")
         r = j.call("live_replace", dict(run_id="new1", job="new", wait_ms=1500))
         self.assertEqual(r["jobs"][0]["state"], "complete")
-        old = {x["job"]: x["state"] for x in j.call("live_status", dict(run_id="old"))["jobs"]}
-        self.assertEqual(old, {"shop": "cancelled", "other": "started"})
+
+        def states():
+            rows = j.call("live_status", dict(run_id="old"))["jobs"]
+            return {x["job"]: x["state"] for x in rows}
+
+        # The other device's thread may not have started yet on a busy machine.
+        self.assertTrue(
+            until(lambda: states() == {"shop": "cancelled", "other": "started"}),
+            states(),
+        )
         self.assertTrue(until(lambda: self.woken))
         self.assertEqual({w["id"] for w in self.woken}, {"new1_0"})
 
