@@ -347,12 +347,7 @@ class Family(PlanTool):
 
     def call(self, name, a):
         live.require(isinstance(a, dict) and isinstance(name, str))
-        if self.jobs and name in (
-            "live_run",
-            "live_status",
-            "live_cancel",
-            "live_release",
-        ):
+        if self.jobs and name in self.jobs.names:
             return self.jobs.call(name, a)
         if name == "family_discover":
             live.require(
@@ -564,11 +559,27 @@ def main(argv):
     p.add_argument("--execute", action="store_true")
     p.add_argument("--wifi-only", action="store_true")
     p.add_argument("--wifi-apps", action="store_true")
+    p.add_argument(
+        "--allow-add",
+        action="store_true",
+        help="let the MCP client register read-only watches at runtime",
+    )
+    p.add_argument(
+        "--wake-ocs",
+        metavar="ADDRESS",
+        help="message this ocs session (or self) when a job changes or finishes",
+    )
     a = p.parse_args(argv)
     if (a.catalog and a.action != "mcp") or (
         not a.catalog and (a.execute or a.wifi_only or a.wifi_apps)
     ):
         p.error("use mcp --catalog FILE to enable jobs")
+    if (a.allow_add or a.wake_ocs) and a.action != "mcp":
+        p.error("--allow-add and --wake-ocs require mcp")
+    if a.wake_ocs and not (a.catalog or a.allow_add):
+        p.error("--wake-ocs requires --catalog or --allow-add")
+    if a.allow_add and a.wifi_only:
+        p.error("--allow-add cannot be combined with --wifi-only")
     if a.wifi_apps and not (a.execute and a.wifi_only):
         p.error("--wifi-apps requires --execute and --wifi-only")
     if a.action == "panel":
@@ -580,15 +591,25 @@ def main(argv):
             p.error("unexpected argument")
         if a.wifi_apps:
             live.wifi_interpreter()
+        wake = None
+        if a.wake_ocs:
+            from live_wake import Ocs
+
+            try:
+                wake = Ocs(a.wake_ocs)
+            except (KeyError, ValueError, OSError, subprocess.SubprocessError):
+                p.error("ocs receiver unavailable")
         try:
             jobs = (
                 Jobs(
-                    json.loads(Path(a.catalog).read_text()),
+                    json.loads(Path(a.catalog).read_text()) if a.catalog else {},
                     a.execute,
                     a.wifi_only,
                     a.wifi_apps,
+                    addable=a.allow_add,
+                    wake=wake,
                 )
-                if a.catalog
+                if a.catalog or a.allow_add
                 else None
             )
         except (TypeError, ValueError, OSError, KeyError, RecursionError):
@@ -610,7 +631,7 @@ def main(argv):
             pass
         finally:
             if jobs:
-                jobs.close()
+                jobs.shutdown()
         return 0
     try:
         if a.action == "check":

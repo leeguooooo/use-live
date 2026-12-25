@@ -17,7 +17,7 @@ from concurrent import futures
 from pathlib import Path
 
 
-VERSION = "0.11.1"
+VERSION = "0.12.0"
 
 
 def encode(obj):
@@ -1302,7 +1302,26 @@ def main():
         action="store_true",
         help="opt in to fixed spoken status acknowledgements during a stream",
     )
+    parser.add_argument(
+        "--allow-add",
+        action="store_true",
+        help="accept add commands that register jobs while a stream runs",
+    )
+    parser.add_argument(
+        "--wake-only",
+        action="store_true",
+        help="print only short wake notices during a stream, for an agent that watches stdout",
+    )
+    parser.add_argument(
+        "--wake-ocs",
+        metavar="ADDRESS",
+        help="message this ocs session (or self) when a stream job changes or finishes",
+    )
     args = parser.parse_args()
+    if (args.allow_add or args.wake_only or args.wake_ocs) and not args.stream:
+        parser.error("--allow-add, --wake-only and --wake-ocs require --stream")
+    if args.allow_add and args.wifi_only:
+        parser.error("--allow-add cannot be combined with --wifi-only")
     if args.speak and not args.stream:
         parser.error("--speak requires --stream")
     if args.policy and not args.stream:
@@ -1331,6 +1350,9 @@ def main():
             args.policy,
             args.voice,
             args.speak,
+            args.allow_add,
+            args.wake_only,
+            args.wake_ocs,
         )
     if args.devices:
         if args.plan or args.events or args.mcp or args.execute:

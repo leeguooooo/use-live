@@ -63,6 +63,9 @@ use-live family panel
 {"name":"live_run","arguments":{"jobs":["mac_monitor"],"run_id":"health1","wait_ms":100}}
 {"name":"live_status","arguments":{"run_id":"health1","wait_ms":500}}
 {"name":"live_cancel","arguments":{"run_id":"health1","job":"mac_monitor"}}
+{"name":"live_replace","arguments":{"run_id":"health2","job":"mac_monitor"}}
+{"name":"live_pause","arguments":{"job":"mac_monitor"}}
+{"name":"live_resume","arguments":{"job":"mac_monitor"}}
 {"name":"live_release","arguments":{}}
 ```
 
@@ -71,6 +74,22 @@ use-live family panel
 - live_run 默认等待 200 毫秒，live_status 默认立即返回。wait_ms 上限 1500 毫秒。finished=false 时继续查询。live_cancel 不带 job 会取消整批的剩余工作。不能撤销已发出的动作。中断后要核对 issued 和 acknowledged。
 - 所有任务结束后调用 live_release 释放目录占用的设备和连接。旧 ID 仍然有效。unknown、interrupted 等不确定结果不得重新提交动作；先检查设备。MCP 调用本身成功不表示每台设备都通过验证。complete 代表完成，matched 才代表条件匹配。
 - 输出仅包含运行摘要、有限布尔证据和本机汇总值，不回传原始页面内容。请使用可解释且不含私人信息的目录别名。
+
+- live_replace 停掉这台设备上正在运行和排队的任务，再用新的 run_id 启动指定任务，其他设备不受影响。动作已经发出时返回 in_flight 并拒绝替换。live_pause 取消该设备的任务并暂停接收，live_resume 恢复接收，被取消的任务不会自动重跑。
+
+### 临时观察与唤醒
+
+```sh
+use-live mcp --allow-add --wake-ocs self
+```
+
+--allow-add 开放 live_add，可以不带 --catalog 单独使用。它只登记只读观察任务，服务端会拒绝动作步骤，即使同时使用了 --execute。登记后用 live_run 启动。
+
+```json
+{"name":"live_add","arguments":{"job":"order","kind":"chrome","target":"order-page","samples":600,"wait_change_ms":2000}}
+```
+
+--wake-ocs 需要已安装 ocs。观察到变化或任务结束时，它给指定会话发一条只含任务名、状态和编号的消息，Agent 不必轮询 live_status。self 使用 ocs 识别到的当前会话，识别不到时服务不启动。投递没有得到确认时，live_status 对应任务会带 wake=undelivered，不会重发。Codex 会话能否被唤醒取决于 ocs 的支持情况。
 
 ## 主动记忆提示
 

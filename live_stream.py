@@ -1,4 +1,4 @@
-"""Ordered per-device streams. Only an alias from a local, prevalidated catalog can run."""
+"""Ordered per-device streams. Only a validated alias can run; adding one needs host opt-in."""
 
 import copy
 import json
@@ -22,8 +22,8 @@ def key(job):
     return job["kind"], job["target"]
 
 
-def catalog_check(jobs, execute):
-    live.require(isinstance(jobs, dict) and 1 <= len(jobs) <= 64)
+def catalog_check(jobs, execute, empty=False):
+    live.require(isinstance(jobs, dict) and (0 if empty else 1) <= len(jobs) <= 64)
     devices = {}
     for alias, job in jobs.items():
         live.require(valid_name(alias))
@@ -85,6 +85,8 @@ class Lane:
         self.generation += 1
         if self.active:
             self.active.stop.set()
+            if self.group.waker:
+                self.group.waker.drop(self.active.ident)
         while self.queue:
             work = self.queue.popleft()
             self.group.event(work, "done", result="cancelled", issued=False)
@@ -260,9 +262,14 @@ class Lane:
 
 
 class Stream:
-    def __init__(self, jobs, execute, output, factory=None):
+    def __init__(
+        self, jobs, execute, output, factory=None, addable=False, waker=None
+    ):
         self.jobs = copy.deepcopy(jobs)
-        self.plan = catalog_check(self.jobs, execute)
+        self.plan = catalog_check(self.jobs, execute, empty=addable)
+        self.can_act = execute
+        self.addable = addable
+        self.waker = waker
         self.factory = factory
         self.wifi = None
         self.apps = None
@@ -286,6 +293,8 @@ class Stream:
     def emit(self, row):
         if self.output_closed:
             return
+        if self.waker:
+            self.waker.event(row)
         try:
             self.output(
                 dict(at_ms=round((time.monotonic() - self.t0) * 1000, 2), **row)
@@ -334,7 +343,52 @@ class Stream:
             lane.thread.join()
         self.stack.close()
 
+    def add(self, name, job):
+        """Register one more job while others run. Same checks, locks and action consent."""
+        live.require(self.addable and not self.wifi and not self.apps)
+        job = copy.deepcopy(job)
+        catalog_check({name: job}, self.can_act)
+        route = key(job)
+
+        def free():
+            live.require(
+                not self.closing and name not in self.jobs and len(self.jobs) < 64
+            )
+
+        def register():
+            self.jobs[name] = job
+            self.emit(dict(event="added", job=name, kind=job["kind"]))
+
+        with self.cv:
+            free()
+            if route in self.lanes:
+                # An observer connection must not be upgraded to a controller in place.
+                live.require(not job.get("steps") or self.controllers[route])
+                register()
+                return
+            live.require(len(self.lanes) < 8)
+        with ExitStack() as held:
+            try:
+                live.acquire([job], held)
+                ids = live.check_routes([job])
+            except (OSError, live.subprocess.SubprocessError) as err:
+                raise ValueError("target unavailable") from err
+            with self.cv:
+                free()
+                live.require(route not in self.lanes and len(self.lanes) < 8)
+                if ids:
+                    live.require(ids[0] not in self.ids.values())
+                    self.ids[route] = ids[0]
+                self.controllers[route] = bool(job.get("steps"))
+                self.lanes[route] = Lane(self, route)
+                self.stack.push(held.pop_all())
+                register()
+
     def command(self, msg):
+        if isinstance(msg, dict) and msg.get("op") == "add":
+            live.require(set(msg) == {"op", "job", "spec"})
+            self.add(msg["job"], msg["spec"])
+            return
         with self.cv:
             live.require(not self.closing and isinstance(msg, dict))
             op = msg["op"]
@@ -405,10 +459,18 @@ def serve(
     policy=None,
     voice=False,
     speak=False,
+    addable=False,
+    wake_only=False,
+    wake_ocs=None,
 ):
     lock = threading.Lock()
 
     feedback = None
+    waker = None
+
+    def stream_out(msg):
+        if not wake_only or msg["event"] in ("ready", "release_failed"):
+            out(msg)
 
     def out(msg):
         with lock:
@@ -434,6 +496,15 @@ def serve(
 
             feedback = Feedback()
         jobs = json.loads(Path(path).read_text())
+        if wake_only or wake_ocs:
+            from live_wake import Waker, Ocs
+
+            waker = Waker(
+                Ocs(wake_ocs) if wake_ocs else out,
+                lambda row, state: out(
+                    dict(event="wake_failed", id=row["id"], state=state)
+                ),
+            )
         if wifi_apps:
             live.require(execute and wifi_only)
             from wifi_apps import prepare, bind, WiredTarget
@@ -449,7 +520,9 @@ def serve(
             live.require(
                 all(j["kind"] == "iphone" for j in catalog_check(jobs, execute))
             )
-        with Stream(jobs, execute, out) as engine:
+        with Stream(
+            jobs, execute, stream_out, addable=addable, waker=waker
+        ) as engine:
             if wifi_apps:
                 engine.apps = specs
             elif wifi_only:
@@ -510,6 +583,8 @@ def serve(
                     router.close(cancel)
                 if cancel:
                     engine.close(cancel=True)
+        if waker:
+            waker.close()
         if feedback:
             feedback.close()
         return int(engine.failed)

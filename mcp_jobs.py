@@ -1,4 +1,6 @@
-"""Session-scoped tasks. The MCP client selects aliases, never device commands."""
+"""Session-scoped tasks. The MCP client selects aliases, never device commands.
+
+With host opt-in it may also register read-only watches, never action steps."""
 
 from live_stream import Stream, valid_name, key, catalog_check
 import use_live as live
@@ -11,27 +13,62 @@ class RequestError(ValueError):
         self.hint = hint
 
 
+WATCH = frozenset(
+    "kind target status check expect_label expect_app until wait_change_ms samples interval".split()
+)
+
+
 class Jobs:
-    def __init__(self, catalog, execute=False, wifi=False, apps=False, factory=None):
+    names = frozenset(
+        "live_run live_status live_cancel live_release live_pause live_resume live_replace".split()
+    )
+
+    def __init__(
+        self,
+        catalog,
+        execute=False,
+        wifi=False,
+        apps=False,
+        factory=None,
+        addable=False,
+        wake=None,
+    ):
+        live.require(not addable or not (wifi or apps))
         self.specs = None
+        self.waker = None
+        self.wake_failed = set()
+        self.addable = addable
+        if addable:
+            self.names = self.names | {"live_add"}
         if apps:
             live.require(execute and wifi)
             from wifi_apps import prepare
 
             self.specs = catalog
             catalog = prepare(catalog)
-        plan = catalog_check(catalog, execute)
+        catalog = dict(catalog) if isinstance(catalog, dict) else catalog
+        plan = catalog_check(catalog, execute, empty=addable)
         live.require(not wifi or all(j["kind"] == "iphone" for j in plan))
         self.catalog = catalog
+        self.can_act = execute
         self.wifi = wifi
         self.runs = {}
         self.tasks = {}
-        self.options = (catalog, execute, self.record, factory)
+        self.options = (catalog, execute, self.record, factory, addable)
         self.engine = Stream(*self.options)
         self.blocked = set()
         self.release_failed = False
         self.open = False
         self.execute = any(j.get("steps") for j in catalog.values())
+        if wake:
+            from live_wake import Waker
+
+            self.waker = Waker(wake, self.undelivered)
+            self.engine.waker = self.waker
+
+    def undelivered(self, row, state):
+        # Runs on the wake thread. The client learns this from live_status.
+        self.wake_failed.add(row["id"])
 
     def start(self):
         if self.open:
@@ -58,6 +95,13 @@ class Jobs:
         if self.open:
             self.engine.close(cancel=True)
             self.open = False
+
+    def shutdown(self):
+        try:
+            self.close()
+        finally:
+            if self.waker:
+                self.waker.close(flush=False)
 
     def describe(self):
         return [
@@ -150,25 +194,35 @@ class Jobs:
                 )
             self.close()
             self.engine = Stream(*self.options)
+            self.engine.waker = self.waker
             if self.release_failed:
                 raise RequestError(
                     "release_unconfirmed",
                     "Verify the device owner before starting a new session.",
                 )
             return dict(released=True)
+        if name == "live_add":
+            return self.add(a)
+        if name in ("live_pause", "live_resume"):
+            return self.hold(name, a)
+        if name == "live_replace":
+            live.require(isinstance(a.get("job"), str) and "jobs" not in a)
+            a = {k: v for k, v in a.items() if k != "job"} | {"jobs": [a["job"]]}
         fields = {
             "live_run": {"run_id", "jobs", "wait_ms"},
+            "live_replace": {"run_id", "jobs", "wait_ms"},
             "live_status": {"run_id", "wait_ms"},
             "live_cancel": {"run_id", "job"},
         }
         live.require(name in fields and set(a) <= fields[name])
         rid = a["run_id"]
         live.require(valid_name(rid) and len(rid) <= 36)
-        wait = a.get("wait_ms", 200 if name == "live_run" else 0)
+        starts = name in ("live_run", "live_replace")
+        wait = a.get("wait_ms", 200 if starts else 0)
         live.require(type(wait) is int and 0 <= wait <= 1500)
         s = self.engine
         with s.cv:
-            if name == "live_run":
+            if starts:
                 aliases = a["jobs"]
                 live.require(
                     type(aliases) is list
@@ -198,11 +252,24 @@ class Jobs:
                             "Inspect the device before starting a new session. Do not replay actions.",
                         )
                     self.start()
-                    if any(s.lanes[k].paused or s.lanes[k].uncertain for k in routes):
+                    if any(s.lanes[k].uncertain for k in routes):
                         raise RequestError(
                             "uncertain", "Inspect the device. Do not replay actions."
                         )
-                    if any(s.lanes[k].active or s.lanes[k].queue for k in routes):
+                    if any(s.lanes[k].paused for k in routes):
+                        raise RequestError(
+                            "paused", "Use live_resume before starting another task."
+                        )
+                    if name == "live_replace":
+                        if any(
+                            s.lanes[k].active and s.lanes[k].active.issued
+                            for k in routes
+                        ):
+                            raise RequestError(
+                                "in_flight",
+                                "An action was already sent. Wait for its result, then inspect the device.",
+                            )
+                    elif any(s.lanes[k].active or s.lanes[k].queue for k in routes):
                         raise RequestError(
                             "busy",
                             "Check the active run before submitting another task.",
@@ -213,7 +280,13 @@ class Jobs:
                         self.tasks[ident] = batch[n] = dict(
                             job=n, state="queued", finished=False
                         )
-                        s.command(dict(op="run", job=n, id=ident))
+                        s.command(
+                            dict(
+                                op="replace" if name == "live_replace" else "run",
+                                job=n,
+                                id=ident,
+                            )
+                        )
             if rid not in self.runs:
                 raise RequestError(
                     "run_missing", "Check run_id and use the original MCP session."
@@ -231,6 +304,9 @@ class Jobs:
                     lambda: all(r["finished"] for r in batch.values()), wait / 1000
                 )
             rows = [dict(r) for r in batch.values()]
+            for i, r in enumerate(rows):
+                if f"{rid}_{i}" in self.wake_failed:
+                    r["wake"] = "undelivered"
             done = all(r["finished"] for r in rows)
             bad = any(
                 r["state"] in ("unknown", "interrupted", "failed", "timeout")
@@ -245,13 +321,71 @@ class Jobs:
             )
             return dict(run_id=rid, finished=done, jobs=rows, next=next_step)
 
+    def add(self, a):
+        # The server, not the tool description, enforces that a client adds watches only.
+        name = a.get("job")
+        spec = {k: v for k, v in a.items() if k != "job"}
+        if not self.addable or not set(spec) <= WATCH:
+            raise RequestError(
+                "watch_only",
+                "Only read-only watches can be added. Actions belong in the host catalog.",
+            )
+        live.require(valid_name(name))
+        with self.engine.cv:
+            if name in self.catalog:
+                if self.catalog[name] != spec:
+                    raise RequestError("job_exists", "Choose a new job name.")
+                return dict(job=name, added=False)
+            catalog_check({name: spec}, False)
+            catalog_check(dict(self.catalog, **{name: spec}), self.can_act)
+            if self.open:
+                try:
+                    self.engine.add(name, spec)
+                except ValueError as err:
+                    raise RequestError(
+                        "target_unavailable",
+                        "Check that the device is connected and no other process holds it.",
+                    ) from err
+            self.catalog[name] = spec
+            if not self.open:
+                self.engine = Stream(*self.options)
+                self.engine.waker = self.waker
+        return dict(job=name, added=True, next="live_run")
+
+    def hold(self, name, a):
+        live.require(set(a) == {"job"} and a["job"] in self.catalog)
+        s = self.engine
+        with s.cv:
+            self.start()
+            lane = s.lanes[key(self.catalog[a["job"]])]
+            sent = bool(lane.active and lane.active.issued)
+            if name == "live_resume" and (
+                lane.uncertain or key(self.catalog[a["job"]]) in self.blocked
+            ):
+                raise RequestError(
+                    "uncertain", "Inspect the device. Do not replay actions."
+                )
+            s.command(dict(op=name.removeprefix("live_"), job=a["job"]))
+            return dict(job=a["job"], paused=lane.paused, action_already_sent=sent)
+
     def schemas(self, add):
         rid = dict(type="string", pattern="^[a-zA-Z][a-zA-Z0-9_-]{0,35}$")
-        job = dict(type="string", enum=list(self.catalog))
+        # Clients cache tools/list, so an enum would hide watches added later.
+        job = (
+            dict(type="string", pattern="^[a-zA-Z][a-zA-Z0-9_-]{0,47}$")
+            if self.addable
+            else dict(type="string", enum=list(self.catalog))
+        )
+        woken = (
+            " This session is messaged when a job changes or finishes, so end the turn instead of polling."
+            if self.waker
+            else ""
+        )
         wait = dict(type="integer", minimum=0, maximum=1500)
         add(
             "live_run",
-            "Run configured jobs in parallel. Reuse run_id for the same call in this session. Only matched proves the configured condition.",
+            "Run configured jobs in parallel. Reuse run_id for the same call in this session. Only matched proves the configured condition."
+            + woken,
             dict(
                 run_id=rid,
                 jobs=dict(
@@ -282,3 +416,50 @@ class Jobs:
             ["run_id"],
             False,
         )
+        add(
+            "live_replace",
+            "Drop the current and queued work on this job's device and start this job under a new run_id. Refused once an action was sent.",
+            dict(run_id=rid, job=job, wait_ms=wait),
+            ["run_id", "job"],
+            not self.execute,
+        )
+        add(
+            "live_pause",
+            "Cancel the current and queued work on this job's device and hold new work until live_resume. Sent actions cannot be undone.",
+            dict(job=job),
+            ["job"],
+            False,
+        )
+        add(
+            "live_resume",
+            "Allow new work on a paused device. Cancelled work is not restarted.",
+            dict(job=job),
+            ["job"],
+            False,
+        )
+        if self.addable:
+            number = dict(type="number")
+            text = dict(type="string", minLength=1)
+            add(
+                "live_add",
+                "Register a read-only watch while others run, then start it with live_run. Action steps are refused.",
+                dict(
+                    job=job,
+                    kind=dict(
+                        type="string",
+                        enum=["android", "iphone", "chrome", "switch", "adb", "chatgpt"]
+                        + sorted(live.LOCAL),
+                    ),
+                    target=text,
+                    status=dict(type="boolean"),
+                    check=text,
+                    expect_label=text,
+                    expect_app=text,
+                    until=text,
+                    wait_change_ms=dict(type="integer"),
+                    samples=dict(type="integer"),
+                    interval=number,
+                ),
+                ["job", "kind", "target"],
+                False,
+            )
