@@ -17,7 +17,7 @@ from concurrent import futures
 from pathlib import Path
 
 
-VERSION = "0.12.0"
+VERSION = "0.12.1"
 
 
 def encode(obj):
@@ -203,6 +203,7 @@ def validate(plan, execute):
                 "target",
                 "steps",
                 "until",
+                "until_gone",
                 "expect_label",
                 "expect_app",
                 "samples",
@@ -273,7 +274,13 @@ def validate(plan, execute):
         if "expect_label" in job:
             require(k in ("iphone", "android", "chrome", "switch"))
             require(
-                not {"status", "check", "until", "wait_change_ms"}.intersection(job)
+                not {
+                    "status",
+                    "check",
+                    "until",
+                    "until_gone",
+                    "wait_change_ms",
+                }.intersection(job)
             )
             require(
                 isinstance(job["expect_label"], str)
@@ -281,14 +288,23 @@ def validate(plan, execute):
                 and len(job["expect_label"]) <= 512
             )
         if "wait_change_ms" in job:
+            texts = {"until", "until_gone"} if k == "chrome" and n > 1 else set()
             require(
-                set(job) <= {"kind", "target", "wait_change_ms", "samples"}
+                set(job) <= {"kind", "target", "wait_change_ms", "samples"} | texts
                 and k in ("iphone", "android", "chrome")
             )
             budget = job["wait_change_ms"]
             require(type(budget) is int and 1 <= budget <= 15000)
         if "until" in job:
             require(isinstance(job["until"], str) and job["until"].strip())
+        if "until_gone" in job:
+            require(
+                "wait_change_ms" in job
+                and "until" not in job
+                and isinstance(job["until_gone"], str)
+                and job["until_gone"].strip()
+                and len(job["until_gone"]) <= 512
+            )
         steps = job.get("steps", [])
         require(isinstance(steps, list) and len(steps) <= 24 and (not steps or execute))
         require(type(job.get("status", False)) is bool)
@@ -561,6 +577,9 @@ def chrome_view(obj):
     return obj
 
 
+STATUS = ["drivable", "released", "reconnecting", "setup_blocked_on", "runner"]
+
+
 class Device:
     def __init__(self, job, *, bridge=None):
         self.kind, t = job["kind"], job["target"]
@@ -570,7 +589,6 @@ class Device:
             return
         self.used = False
         self.env = None
-        self.subscription = job.get("samples", 1) > 1 and "wait_change_ms" in job
         if self.kind == "chatgpt":
             self.target = t
         elif self.kind in LOCAL:
@@ -620,13 +638,44 @@ class Device:
                 "live-" + uuid.uuid4().hex[:12],
             ]
         elif self.kind == "chrome":
+            from live_page import Page
+
             self.cli = ["chrome-use", "--session", t, "--json"]
+            self.page = Page(
+                self.cli,
+                lambda: chrome_view(command(self.cli + ["snapshot", "-i", "-c"])),
+                job.get("until"),
+                job.get("until_gone"),
+            )
         else:
             self.cli = ["switch-use", "--host", t, "--json"]
 
-    def watch(self, ms, stop):
+    def sample(self):
+        if self.kind == "iphone":
+            state = self.bridge.call("phone_status", fields=STATUS)
+            return {k: state.get(k) for k in STATUS}
+        state = self.request()
+        if self.kind == "android":
+            require(isinstance(state.get("snapshot"), str) and state["snapshot"])
+            return {"snapshot": state["snapshot"]}
+        return {k: state["data"][k] for k in ("origin", "snapshot")}
+
+    def baseline(self, stop):
+        """The state a subscription compares with. Without it the first change is lost."""
+        return self.page.baseline(stop) if self.kind == "chrome" else self.sample()
+
+    def follow(self, ms, stop, previous):
+        """Next state of a subscription, and whether its text condition was observed."""
+        if self.kind == "chrome":
+            return self.page.follow(ms, stop, previous)
+        current = self.sample()
+        if current == previous:
+            current = self.watch(ms, stop, current)["status"]
+        return current, False
+
+    def watch(self, ms, stop, first=None):
         """Wait locally on legacy clients and select native watchers by advertised options."""
-        fields = ["drivable", "released", "reconnecting", "setup_blocked_on", "runner"]
+        fields = STATUS
         if self.kind == "iphone":
             tools = self.bridge.rpc("tools/list", {})["tools"]
             schema = next(
@@ -651,19 +700,9 @@ class Device:
             )
             native = "--wait-change-ms" in help_text
 
-        def sample():
-            if self.kind == "iphone":
-                state = self.bridge.call("phone_status", fields=fields)
-                return {k: state.get(k) for k in fields}
-            state = self.request()
-            if self.kind == "android":
-                require(isinstance(state.get("snapshot"), str) and state["snapshot"])
-                return {"snapshot": state["snapshot"]}
-            return {k: state["data"][k] for k in ("origin", "snapshot")}
-
         if stop.is_set():
             raise InterruptedError()
-        first = sample()
+        first = first or self.sample()
         if self.kind == "android" and native:
             if stop.is_set():
                 raise InterruptedError()
@@ -685,36 +724,13 @@ class Device:
                 watch=dict(view["watch"], reads=view["watch"]["reads"] + 1),
                 status=dict(snapshot=view["snapshot"]),
             )
-        if self.kind == "chrome" and self.subscription:
-            # Wait in this tab; a mutation is only a wake-up. Always read
-            # the actual accessibility snapshot after notification/timeout.
-            if type(ms) is not int or not 1 <= ms <= 15000:
-                raise ValueError()
-            js = (
-                """new Promise(resolve=>{
-              let timer;
-              const done=()=>{clearTimeout(timer); observer.disconnect(); resolve(true)};
-              const observer=new MutationObserver(done);
-              observer.observe(document,{subtree:true,childList:true,attributes:true,characterData:true});
-              timer=setTimeout(done,%d);
-            })"""
-                % ms
-            )
-            command(self.cli + ["eval", js])
-            if stop.is_set():
-                raise InterruptedError()
-            last = sample()
-            return dict(
-                status=last,
-                watch=dict(state="changed" if first != last else "unchanged", reads=2),
-            )
         last = first
         reads = 1
         deadline = time.monotonic() + ms / 1000
         while (left := deadline - time.monotonic()) > 0.1:
             if stop.wait(min(0.5, left / 2)):
                 raise InterruptedError()
-            last = sample()
+            last = self.sample()
             reads += 1
             if last != first:
                 break
@@ -799,7 +815,11 @@ class Device:
         if self.kind == "chrome":
             if steps:
                 return command(self.cli + ["batch", "--bail"], encode(steps))
-            return chrome_view(command(self.cli + ["snapshot", "-i", "-c"]))
+            view = self.page.snapshot()
+            if self.page.until is not None:
+                # The compact snapshot leaves out plain text such as an order status.
+                view["data"]["text"] = self.page.text()[1]
+            return view
         if self.kind == "switch":
             return command(
                 self.cli + (["--observe", "press", *steps] if steps else ["elements"])
@@ -997,7 +1017,7 @@ def run(job, emit, factory=Device, stop=None, *, cadence=None, before_action=Non
     previous = None
     result = (
         "timeout"
-        if "until" in job or "expect_label" in job or "expect_app" in job
+        if {"until", "until_gone", "expect_label", "expect_app"}.intersection(job)
         else ("running" if job["kind"] == "chatgpt" else "complete")
     )
     try:
@@ -1042,6 +1062,11 @@ def run(job, emit, factory=Device, stop=None, *, cadence=None, before_action=Non
                 receipt = dict(accepted=True, steps=len(job["steps"]))
             send(receipt=receipt)
         phase = "observe"
+        follow = "wait_change_ms" in job and job.get("samples", 1) > 1
+        if follow:
+            previous = dev.baseline(stop)
+            version = 1
+            send(seq=1, **frame(None, previous, 0))
         for i in range(job.get("samples", 1)):
             delay = cadence.delay if cadence else job.get("interval", 1)
             if stop.wait(
@@ -1050,10 +1075,11 @@ def run(job, emit, factory=Device, stop=None, *, cadence=None, before_action=Non
                 else 0
             ):
                 raise InterruptedError()
-            if "wait_change_ms" in job:
+            seen = False
+            if follow:
+                current, seen = dev.follow(job["wait_change_ms"], stop, previous)
+            elif "wait_change_ms" in job:
                 current = dev.watch(job["wait_change_ms"], stop)
-                if job.get("samples", 1) > 1:
-                    current = current["status"]
             elif i == 0 and initial is not None:
                 current = initial
             else:
@@ -1096,7 +1122,9 @@ def run(job, emit, factory=Device, stop=None, *, cadence=None, before_action=Non
             if ("expect_label" in job or "expect_app" in job) and current["matched"]:
                 result = "matched"
                 break
-            if "until" in job and contains(current, job["until"]):
+            if seen or (
+                "until" in job and not follow and contains(current, job["until"])
+            ):
                 result = "matched"
                 break
     except Exception as e:

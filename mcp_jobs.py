@@ -14,7 +14,7 @@ class RequestError(ValueError):
 
 
 WATCH = frozenset(
-    "kind target status check expect_label expect_app until wait_change_ms samples interval".split()
+    "kind target status check expect_label expect_app until until_gone wait_change_ms samples interval".split()
 )
 
 
@@ -442,7 +442,7 @@ class Jobs:
             text = dict(type="string", minLength=1)
             add(
                 "live_add",
-                "Register a read-only watch while others run, then start it with live_run. Action steps are refused.",
+                "Register a read-only watch while others run, then start it with live_run. Action steps are refused. For a web page use kind chrome with wait_change_ms 10000 and samples 600; add until_gone with the status text now on the page (or until with the expected text) so clocks and ads do not wake you.",
                 dict(
                     job=job,
                     kind=dict(
@@ -456,6 +456,7 @@ class Jobs:
                     expect_label=text,
                     expect_app=text,
                     until=text,
+                    until_gone=text,
                     wait_change_ms=dict(type="integer"),
                     samples=dict(type="integer"),
                     interval=number,
