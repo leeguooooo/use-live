@@ -86,8 +86,10 @@ use-live mcp --allow-add --wake-ocs self
 --allow-add 开放 live_add，可以不带 --catalog 单独使用。它只登记只读观察任务，服务端会拒绝动作步骤，即使同时使用了 --execute。登记后用 live_run 启动。
 
 ```json
-{"name":"live_add","arguments":{"job":"order","kind":"chrome","target":"order-page","samples":600,"wait_change_ms":2000}}
+{"name":"live_add","arguments":{"job":"order","kind":"chrome","target":"order-page","samples":600,"wait_change_ms":10000,"until_gone":"等待付款"}}
 ```
+
+知道要等什么时，写 until_gone（这段文字消失）或 until（这段文字出现），倒计时之类的变化就不会唤醒 Agent。文字先从页面上照抄。
 
 --wake-ocs 需要已安装 ocs。观察到变化或任务结束时，它给指定会话发一条只含任务名、状态和编号的消息，Agent 不必轮询 live_status。self 使用 ocs 识别到的当前会话，识别不到时服务不启动。投递没有得到确认时，live_status 对应任务会带 wake=undelivered，不会重发。Codex 会话能否被唤醒取决于 ocs 的支持情况。
 

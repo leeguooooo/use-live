@@ -28,6 +28,7 @@ def main():
                 "job_events.py",
                 "live_stream.py",
                 "live_wake.py",
+                "live_page.py",
                 "live_hub.py",
                 "model_link.py",
                 "wifi_guard.py",

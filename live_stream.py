@@ -121,6 +121,12 @@ class Lane:
                 def watch(self, *args, **kwargs):
                     return self.checked(device.watch, *args, **kwargs)
 
+                def baseline(self, *args):
+                    return self.checked(device.baseline, *args)
+
+                def follow(self, *args):
+                    return self.checked(device.follow, *args)
+
             return Wireless()
         return self._device(job)
 
