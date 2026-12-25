@@ -61,6 +61,34 @@ JSON
 
 example-stream.json 演示浏览器的连续观测。以 wait_change_ms 指定每轮等待预算，范围为 1 到 15000 毫秒，samples 最多 600。浏览器通过当前主文档中的 MutationObserver 唤醒，再读取实际快照。Android 优先调用支持等待参数的 CLI，旧版会在本机轮询。iPhone 通过客户端检查控制状态变化。仅在页面内容确实变化时才发送结构化差异。客户端启动和最后一次读取的时间可能超过等待预算。不要把没有事件理解成任务成功。
 
+## 运行中加任务与主动唤醒
+
+默认只能运行启动时目录里的任务。加上 --allow-add 后，流会话可以在其他任务运行时登记新任务，校验规则、设备锁和 --execute 授权都不变。同一设备的任务排队，新设备先取得锁。只观察的设备连接不能临时改成可操作，--wifi-only 模式不支持加任务。
+
+```json
+{"op":"add","job":"order","spec":{"kind":"chrome","target":"order-page","samples":600,"wait_change_ms":2000}}
+{"op":"run","job":"order","id":"o1"}
+```
+
+不想让 Agent 反复查询时，可以改由 use-live 唤醒它：
+
+- `--wake-only` 只在标准输出打印唤醒行，适合能监听命令输出的 Agent。
+- `--wake-ocs ADDRESS` 通过已安装的 [ocs](https://github.com/leeguooooo/open-cross-session) 给指定会话发消息，self 表示启动它的会话。地址只在启动时设定，任务内容不能更改。
+
+```json
+{"event":"wake","id":"o1","job":"order","state":"changed","changes":1}
+```
+
+观察到变化或任务结束时才会唤醒。首帧不算变化。页面持续变化时，同一任务至少间隔 5 秒才发一条，changes 是合并的次数。已取消或被替换的任务不再唤醒。唤醒里没有页面正文，也不能证明操作成功，收到后要重新读取来源。投递结果不明时报告 wake_failed，不会重发。
+
+停止或替换任务要等当前这次读取返回。Chrome 使用 wait_change_ms 时，最长约等于该数值，想更快响应就调小它。使用 interval 时，页面长时间不变会把读取间隔放宽到设定值的 8 倍。
+
+```sh
+python3 bench_duplex.py 8
+```
+
+这个脚本用假页面和真实 MCP 进程测量唤醒和替换的耗时，不连接浏览器或手机。
+
 ## 纯 Wi-Fi 应用验证
 
 只在已配对、解锁、没有其他控制者的专用 iPhone 上使用。Mac 需要 Xcode、idevice_id、iphone-use 及本机 Vision 辅助工具。具名 iOS 15/16 设备还需要可用的已配对无线记录与 pymobiledevice3。若解释器缺少此依赖，会尝试默认的本地 pipx 环境。不会自动安装依赖或发起重新配对。

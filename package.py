@@ -27,6 +27,7 @@ def main():
                 "mcp_jobs.py",
                 "job_events.py",
                 "live_stream.py",
+                "live_wake.py",
                 "live_hub.py",
                 "model_link.py",
                 "wifi_guard.py",

@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: |
-          python3 -m unittest test_live test_stream test_model_link test_wifi_guard test_wifi_apps test_hub test_reconnect test_family test_mcp_jobs
+          python3 -m unittest test_live test_stream test_model_link test_wifi_guard test_wifi_apps test_hub test_reconnect test_family test_mcp_jobs test_duplex
           python3 stress_live.py
           python3 package.py
           USE_LIVE_BIN_DIR="$RUNNER_TEMP/use-bin" USE_LIVE_FROM_DIR=dist sh install.sh
