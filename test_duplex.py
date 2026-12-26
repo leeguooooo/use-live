@@ -118,6 +118,20 @@ class WakeTests(Case):
         time.sleep(0.1)
         self.assertEqual([r["state"] for r in self.woken], ["changed", "matched"])
 
+    def test_a_page_that_never_rests_wakes_less_and_less(self):
+        w = self.waker(delay=0, gap=0.05, slowest=0.4)
+        end = time.monotonic() + 1.5
+        n = 1
+        while time.monotonic() < end:
+            n += 1
+            w.event(self.data(n))
+            time.sleep(0.005)
+        # A fixed gap would have woken about 30 times.
+        self.assertLessEqual(len(self.woken), 8)
+        self.assertGreaterEqual(len(self.woken), 4)
+        w.event(dict(event="done", id="r", job="j", result="matched"))
+        self.assertTrue(until(lambda: self.woken[-1]["state"] == "matched", 0.2))
+
     def test_first_frame_and_cancelled_job_stay_quiet(self):
         w = self.waker()
         w.event(self.data(1))
@@ -242,10 +256,46 @@ class ClientTests(Case):
         with self.assertRaises(RequestError) as err:
             j.call("live_run", dict(run_id="b", jobs=["shop"]))
         self.assertEqual(err.exception.code, "paused")
-        self.assertFalse(j.call("live_resume", dict(job="shop"))["paused"])
-        self.assertTrue(j.engine.wait(2))
-        r = j.call("live_run", dict(run_id="c", jobs=["shop"], wait_ms=0))
-        self.assertFalse(r["finished"])
+        back = j.call("live_resume", dict(job="shop"))
+        self.assertEqual((back["paused"], back["continued"]), (False, "shop"))
+        with self.assertRaises(RequestError) as err:
+            j.call("live_run", dict(run_id="c", jobs=["shop"]))
+        self.assertEqual(err.exception.code, "busy")
+        # The stopped attempt must not close the row of the continued one.
+        lane = j.engine.lanes[("chrome", "duplex-s")]
+        self.assertTrue(until(lambda: lane.active and not lane.queue))
+        row = j.call("live_status", dict(run_id="a"))["jobs"][0]
+        self.assertEqual((row["state"], row["finished"]), ("started", False))
+        j.call("live_cancel", dict(run_id="a"))
+        self.assertTrue(j.engine.wait(3))
+        row = j.call("live_status", dict(run_id="a"))["jobs"][0]
+        self.assertEqual((row["state"], row["finished"]), ("cancelled", True))
+        self.assertNotIn("continued", j.call("live_resume", dict(job="shop")))
+
+    def test_resume_never_repeats_an_action(self):
+        act = dict(kind="chrome", target="duplex-act", steps=[["click", "@e1"]])
+        sent = []
+
+        class Clicker(Page):
+            def act_and_read(self, steps):
+                sent.append(steps)
+                Page.gate.wait(2)
+                return dict(ok=True), dict(ok=True)
+
+        Page.gate = threading.Event()
+        self.addCleanup(Page.gate.set)
+        j = Jobs({"act": act}, True, factory=Clicker)
+        self.addCleanup(j.shutdown)
+        j.call("live_run", dict(run_id="a", jobs=["act"], wait_ms=0))
+        self.assertTrue(until(lambda: sent))
+        j.call("live_pause", dict(job="act"))
+        Page.gate.set()
+        self.assertTrue(until(lambda: not j.engine.lanes[("chrome", "duplex-act")].active))
+        try:
+            self.assertNotIn("continued", j.call("live_resume", dict(job="act")))
+        except RequestError as err:
+            self.assertEqual(err.code, "uncertain")
+        self.assertEqual(len(sent), 1)
 
     def test_added_watch_survives_release(self):
         j = self.jobs()

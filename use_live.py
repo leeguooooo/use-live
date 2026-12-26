@@ -17,7 +17,7 @@ from concurrent import futures
 from pathlib import Path
 
 
-VERSION = "0.12.1"
+VERSION = "0.13.0"
 
 
 def encode(obj):
@@ -204,6 +204,7 @@ def validate(plan, execute):
                 "steps",
                 "until",
                 "until_gone",
+                "reload_every",
                 "expect_label",
                 "expect_app",
                 "samples",
@@ -288,13 +289,18 @@ def validate(plan, execute):
                 and len(job["expect_label"]) <= 512
             )
         if "wait_change_ms" in job:
-            texts = {"until", "until_gone"} if k == "chrome" and n > 1 else set()
+            page = k == "chrome" and n > 1
+            texts = {"until", "until_gone", "reload_every"} if page else set()
             require(
                 set(job) <= {"kind", "target", "wait_change_ms", "samples"} | texts
                 and k in ("iphone", "android", "chrome")
             )
             budget = job["wait_change_ms"]
-            require(type(budget) is int and 1 <= budget <= 15000)
+            require(type(budget) is int and 1 <= budget <= (600000 if page else 15000))
+        if "reload_every" in job:
+            every = job["reload_every"]
+            require("wait_change_ms" in job and type(every) is int)
+            require(60 <= every <= 3600)
         if "until" in job:
             require(isinstance(job["until"], str) and job["until"].strip())
         if "until_gone" in job:
@@ -646,6 +652,7 @@ class Device:
                 lambda: chrome_view(command(self.cli + ["snapshot", "-i", "-c"])),
                 job.get("until"),
                 job.get("until_gone"),
+                job.get("reload_every"),
             )
         else:
             self.cli = ["switch-use", "--host", t, "--json"]
@@ -665,13 +672,13 @@ class Device:
         return self.page.baseline(stop) if self.kind == "chrome" else self.sample()
 
     def follow(self, ms, stop, previous):
-        """Next state of a subscription, and whether its text condition was observed."""
+        """Next state of a subscription, and its result once the watch is decided."""
         if self.kind == "chrome":
             return self.page.follow(ms, stop, previous)
         current = self.sample()
         if current == previous:
             current = self.watch(ms, stop, current)["status"]
-        return current, False
+        return current, None
 
     def watch(self, ms, stop, first=None):
         """Wait locally on legacy clients and select native watchers by advertised options."""
@@ -818,7 +825,7 @@ class Device:
             view = self.page.snapshot()
             if self.page.until is not None:
                 # The compact snapshot leaves out plain text such as an order status.
-                view["data"]["text"] = self.page.text()[1]
+                view["data"]["text"] = self.page.text()
             return view
         if self.kind == "switch":
             return command(
@@ -1075,7 +1082,7 @@ def run(job, emit, factory=Device, stop=None, *, cadence=None, before_action=Non
                 else 0
             ):
                 raise InterruptedError()
-            seen = False
+            seen = None
             if follow:
                 current, seen = dev.follow(job["wait_change_ms"], stop, previous)
             elif "wait_change_ms" in job:
@@ -1122,9 +1129,10 @@ def run(job, emit, factory=Device, stop=None, *, cadence=None, before_action=Non
             if ("expect_label" in job or "expect_app" in job) and current["matched"]:
                 result = "matched"
                 break
-            if seen or (
-                "until" in job and not follow and contains(current, job["until"])
-            ):
+            if seen:
+                result = seen
+                break
+            if "until" in job and not follow and contains(current, job["until"]):
                 result = "matched"
                 break
     except Exception as e:
@@ -1145,6 +1153,11 @@ def run(job, emit, factory=Device, stop=None, *, cadence=None, before_action=Non
             and count
             and isinstance(previous, dict)
             and "attention" in previous
+            else {}
+        ),
+        **(
+            {"moved": True}
+            if isinstance(previous, dict) and previous.get("moved") is True
             else {}
         ),
         samples=count,

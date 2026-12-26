@@ -85,6 +85,10 @@ example-stream.json 演示浏览器的连续观测。以 wait_change_ms 指定�
 
 页面上有倒计时或轮播时，用 until_gone 写明要等哪段文字消失，用 until 写明要等哪段文字出现，两者选一个。其他变化不再唤醒，条件满足时任务以 matched 结束。until_gone 的文字必须在开始时就在页面上，否则任务报错，避免写错字被当成已消失。
 
+订单记录这类页面不会自己更新，要加 reload_every（60 到 3600 秒），到时间就重新加载一次再比较，间隔带少量随机。需要盯很多小时时，把 wait_change_ms 加大，最多 600000。刷新只重新打开当前网址，不会重发表单，有人正在页面里输入时跳过这一次。支付进行中的页面不要设置 reload_every。
+
+出错页（HTTP 400 以上）、断网页和还在加载的页面不算文字消失。连续 3 次刷新都打不开时，任务以 failed 结束。页面变成登录页时，任务以 signed_out 结束，登录后再重新开始。结果里有 moved 表示页面已经跳到别的网址。
+
 ```json
 {"op":"add","job":"order","spec":{"kind":"chrome","target":"order-page","samples":600,"wait_change_ms":10000,"until_gone":"等待付款"}}
 ```
