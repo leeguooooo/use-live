@@ -10,11 +10,13 @@ import use_live as live
 class Waker:
     """Coalesce per task. A cancelled task never wakes; an uncertain delivery is never resent."""
 
-    def __init__(self, sink, failed=None, delay=0.2, gap=5):
+    def __init__(self, sink, failed=None, delay=0.2, gap=5, slowest=300):
         self.sink = sink
         self.failed = failed or (lambda row, state: None)
         self.delay = delay
         self.gap = gap
+        self.slowest = slowest
+        self.gaps = {}
         self.pending = {}
         self.last = {}
         self.closing = False
@@ -34,7 +36,15 @@ class Waker:
                     return
                 row = self.pending.get(ident)
                 if row is None:
-                    due = max(now + self.delay, self.last.get(ident, 0) + self.gap)
+                    # A page that never rests must not cost a model turn every few
+                    # seconds. The final result is never held back.
+                    last = self.last.get(ident)
+                    gap = self.gaps.get(ident, self.gap)
+                    if last is not None:
+                        busy = now - last < 2 * gap
+                        gap = min(gap * 2, self.slowest) if busy else self.gap
+                        self.gaps[ident] = gap
+                    due = max(now + self.delay, (last or 0) + gap)
                     row = dict(job=e["job"], state="changed", changes=0)
                     self.pending[ident] = (due, row)
                 else:
@@ -42,6 +52,7 @@ class Waker:
                 row["changes"] += 1
             elif e["event"] == "done":
                 self.last.pop(ident, None)
+                self.gaps.pop(ident, None)
                 if e["result"] in ("cancelled", "interrupted"):
                     self.pending.pop(ident, None)
                     return

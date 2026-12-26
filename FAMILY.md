@@ -75,7 +75,7 @@ use-live family panel
 - 所有任务结束后调用 live_release 释放目录占用的设备和连接。旧 ID 仍然有效。unknown、interrupted 等不确定结果不得重新提交动作；先检查设备。MCP 调用本身成功不表示每台设备都通过验证。complete 代表完成，matched 才代表条件匹配。
 - 输出仅包含运行摘要、有限布尔证据和本机汇总值，不回传原始页面内容。请使用可解释且不含私人信息的目录别名。
 
-- live_replace 停掉这台设备上正在运行和排队的任务，再用新的 run_id 启动指定任务，其他设备不受影响。动作已经发出时返回 in_flight 并拒绝替换。live_pause 取消该设备的任务并暂停接收，live_resume 恢复接收，被取消的任务不会自动重跑。
+- live_replace 停掉这台设备上正在运行和排队的任务，再用新的 run_id 启动指定任务，其他设备不受影响。动作已经发出时返回 in_flight 并拒绝替换。live_pause 取消该设备的任务并暂停接收，live_resume 恢复接收，并接着跑暂停前那个只读监视，从当前页面重新比较。动作不会重跑。
 
 ### 临时观察与唤醒
 
@@ -89,7 +89,7 @@ use-live mcp --allow-add --wake-ocs self
 {"name":"live_add","arguments":{"job":"order","kind":"chrome","target":"order-page","samples":600,"wait_change_ms":10000,"until_gone":"等待付款"}}
 ```
 
-知道要等什么时，写 until_gone（这段文字消失）或 until（这段文字出现），倒计时之类的变化就不会唤醒 Agent。文字先从页面上照抄。
+知道要等什么时，写 until_gone（这段文字消失）或 until（这段文字出现），倒计时之类的变化就不会唤醒 Agent。文字先从页面上照抄。页面不会自己更新时（例如订单记录），再加 reload_every，单位是秒，最少 60。结果是 signed_out 时先登录再重新开始。支付进行中的页面不要刷新。
 
 --wake-ocs 需要已安装 ocs。观察到变化或任务结束时，它给指定会话发一条只含任务名、状态和编号的消息，Agent 不必轮询 live_status。self 使用 ocs 识别到的当前会话，识别不到时服务不启动。投递没有得到确认时，live_status 对应任务会带 wake=undelivered，不会重发。Codex 会话能否被唤醒取决于 ocs 的支持情况。
 

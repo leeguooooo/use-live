@@ -14,7 +14,7 @@ class RequestError(ValueError):
 
 
 WATCH = frozenset(
-    "kind target status check expect_label expect_app until until_gone wait_change_ms samples interval".split()
+    "kind target status check expect_label expect_app until until_gone reload_every wait_change_ms samples interval".split()
 )
 
 
@@ -54,6 +54,7 @@ class Jobs:
         self.wifi = wifi
         self.runs = {}
         self.tasks = {}
+        self.held = {}
         self.options = (catalog, execute, self.record, factory, addable)
         self.engine = Stream(*self.options)
         self.blocked = set()
@@ -173,7 +174,7 @@ class Jobs:
             if e["result"] in ("unknown", "interrupted") and e["issued"]:
                 self.blocked.add(key(self.catalog[row["job"]]))
             row.update(state=e["result"], finished=True, issued=e["issued"])
-            for k in ("samples", "elapsed_ms", "attention", "acknowledged"):
+            for k in ("samples", "elapsed_ms", "attention", "acknowledged", "moved"):
                 if k in e:
                     row[k] = e[k]
 
@@ -303,13 +304,16 @@ class Jobs:
                 s.cv.wait_for(
                     lambda: all(r["finished"] for r in batch.values()), wait / 1000
                 )
-            rows = [dict(r) for r in batch.values()]
-            for i, r in enumerate(rows):
-                if f"{rid}_{i}" in self.wake_failed:
-                    r["wake"] = "undelivered"
+            lost = [self.tasks.get(i) for i in self.wake_failed]
+            rows = []
+            for r in batch.values():
+                rows.append(dict(r))
+                if any(r is x for x in lost):
+                    rows[-1]["wake"] = "undelivered"
             done = all(r["finished"] for r in rows)
             bad = any(
-                r["state"] in ("unknown", "interrupted", "failed", "timeout")
+                r["state"]
+                in ("unknown", "interrupted", "failed", "timeout", "signed_out")
                 for r in rows
             )
             next_step = (
@@ -365,8 +369,27 @@ class Jobs:
                 raise RequestError(
                     "uncertain", "Inspect the device. Do not replay actions."
                 )
+            route = key(self.catalog[a["job"]])
+            if name == "live_pause" and not lane.paused:
+                # Only a watch can be continued. An action is never sent twice.
+                self.held.pop(route, None)
+                work = lane.active or (lane.queue[0] if lane.queue else None)
+                if work and not self.catalog[work.name].get("steps"):
+                    self.held[route] = work.ident
             s.command(dict(op=name.removeprefix("live_"), job=a["job"]))
-            return dict(job=a["job"], paused=lane.paused, action_already_sent=sent)
+            reply = dict(job=a["job"], paused=lane.paused, action_already_sent=sent)
+            ident = self.held.pop(route, None) if name == "live_resume" else None
+            if ident in self.tasks:
+                # The stopped attempt may still report. Its ID no longer has a row.
+                row = self.tasks.pop(ident)
+                fresh = f"r{len(s.seen)}_{ident}"[:48]
+                self.tasks[fresh] = row
+                for k in ("phase", "samples", "elapsed_ms", "issued", "acknowledged"):
+                    row.pop(k, None)
+                row.update(state="queued", finished=False)
+                s.command(dict(op="run", job=row["job"], id=fresh))
+                reply["continued"] = row["job"]
+            return reply
 
     def schemas(self, add):
         rid = dict(type="string", pattern="^[a-zA-Z][a-zA-Z0-9_-]{0,35}$")
@@ -425,14 +448,14 @@ class Jobs:
         )
         add(
             "live_pause",
-            "Cancel the current and queued work on this job's device and hold new work until live_resume. Sent actions cannot be undone.",
+            "Stop the current and queued work on this job's device and hold new work until live_resume, which continues a running watch. Sent actions cannot be undone.",
             dict(job=job),
             ["job"],
             False,
         )
         add(
             "live_resume",
-            "Allow new work on a paused device. Cancelled work is not restarted.",
+            "Allow new work on a paused device and continue the watch that was running, from the state it finds now. Actions are never repeated.",
             dict(job=job),
             ["job"],
             False,
@@ -442,7 +465,7 @@ class Jobs:
             text = dict(type="string", minLength=1)
             add(
                 "live_add",
-                "Register a read-only watch while others run, then start it with live_run. Action steps are refused. For a web page use kind chrome with wait_change_ms 10000 and samples 600; add until_gone with the status text now on the page (or until with the expected text) so clocks and ads do not wake you.",
+                "Register a read-only watch while others run, then start it with live_run. Action steps are refused. For a web page use kind chrome with wait_change_ms 10000 and samples 600; add until_gone with the status text now on the page (or until with the expected text) so clocks and ads do not wake you. A page that does not update itself, such as an order history, also needs reload_every (60 to 3600 seconds) and wait_change_ms up to 600000 for a watch of many hours; never reload a page in the middle of a payment. signed_out means the site asked for a login.",
                 dict(
                     job=job,
                     kind=dict(
@@ -457,6 +480,7 @@ class Jobs:
                     expect_app=text,
                     until=text,
                     until_gone=text,
+                    reload_every=dict(type="integer", minimum=60, maximum=3600),
                     wait_change_ms=dict(type="integer"),
                     samples=dict(type="integer"),
                     interval=number,

@@ -1,6 +1,6 @@
 {
   "name":"use-live-family",
-  "version":"0.12.1",
+  "version":"0.13.0",
   "description":"Find installed use tools and plan multi-app tasks without requesting private records.",
   "author":{"name":"leeguooooo"},
   "homepage":"https://github.com/leeguooooo/use-live",

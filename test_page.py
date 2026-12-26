@@ -22,6 +22,8 @@ class Chrome:
         self.texts = list(texts)
         self.waits = list(waits)
         self.calls = []
+        self.places = {}
+        self.reload = "ok"
 
     def __call__(self, args, **kwargs):
         self.calls.append(args)
@@ -32,8 +34,12 @@ class Chrome:
                 raise row
             return row
         if verb == "eval":
+            if "location.replace" in args[5]:
+                return reply(success=True, data=dict(result=self.reload))
             text = self.texts.pop(0) if len(self.texts) > 1 else self.texts[0]
-            return reply(success=True, data=dict(result=json.dumps(["v" + text, text])))
+            url, login = self.places.get(text, ("http://fixture/order?id=1", False))
+            row = json.dumps(["v" + text, text, url, login])
+            return reply(success=True, data=dict(result=row))
         return reply(success=True, data=dict(origin="fixture", snapshot="- button"))
 
 
@@ -66,12 +72,12 @@ class PageTests(unittest.TestCase):
         self.assertEqual(rows[-1]["result"], "complete")
 
     def test_text_gone_ends_the_watch(self):
-        chrome = Chrome("Waiting 9", "Paid", waits=[SEEN, SEEN, SEEN])
+        chrome = Chrome("Waiting 9", "Paid", waits=[SEEN, SEEN])
         rows = watch(chrome, until_gone="Waiting")
         self.assertEqual(rows[-1]["result"], "matched")
 
     def test_text_that_only_flickers_is_not_gone(self):
-        rows = watch(Chrome("Waiting", waits=[SEEN, SEEN, TIMEOUT]), until_gone="Waiting")
+        rows = watch(Chrome("Waiting", waits=[SEEN, TIMEOUT]), until_gone="Waiting")
         self.assertEqual(rows[-1]["result"], "timeout")
         self.assertEqual([r["seq"] for r in rows if "seq" in r], [1])
 
@@ -121,10 +127,60 @@ class PageTests(unittest.TestCase):
             live.run(dict(kind="chrome", target="qa", until="Paid"), events.append)
         self.assertEqual(events[-1]["result"], "matched")
 
+    def test_a_login_page_is_not_the_expected_change(self):
+        chrome = Chrome("Waiting", "Sign in", waits=[SEEN, SEEN])
+        chrome.places["Sign in"] = ("http://fixture/login", True)
+        rows = watch(chrome, until_gone="Waiting")
+        self.assertEqual(rows[-1]["result"], "signed_out")
+        self.assertTrue(rows[-1]["moved"])
+
+    def refreshing(self, chrome):
+        page = Page(
+            ["chrome-use", "--session", "qa", "--json"],
+            lambda: dict(data=dict(origin="", snapshot="")),
+            until_gone="Waiting",
+            reload_every=60,
+        )
+        with patch.object(subprocess, "run", side_effect=chrome):
+            page.baseline(Never())
+        page.due = 0
+        return page
+
+    def test_refresh_finds_a_change_the_page_never_shows(self):
+        chrome = Chrome("Waiting", "Paid", waits=[SEEN, SEEN, SEEN])
+        page = self.refreshing(chrome)
+        with patch.object(subprocess, "run", side_effect=chrome):
+            view, state = page.follow(1000, Never(), {})
+        self.assertEqual((view["text"], state), ("Paid", "matched"))
+        self.assertGreater(page.due, 0)
+
+    def test_someone_typing_is_not_interrupted(self):
+        chrome = Chrome("Waiting", waits=[SEEN])
+        chrome.reload = "busy"
+        page = self.refreshing(chrome)
+        with patch.object(subprocess, "run", side_effect=chrome):
+            self.assertFalse(page.refresh(Never()))
+        self.assertEqual(page.broken, 0)
+
+    def test_a_page_that_stays_broken_is_reported(self):
+        lost = reply(1, success=False, error="CDP error")
+        chrome = Chrome("Waiting", waits=[SEEN, lost, lost, lost])
+        page = self.refreshing(chrome)
+        with patch.object(subprocess, "run", side_effect=chrome):
+            self.assertFalse(page.refresh(Never()))
+            self.assertFalse(page.refresh(Never()))
+            with self.assertRaises(ConnectionError):
+                page.refresh(Never())
+
     def test_validation(self):
         base = dict(kind="chrome", target="qa", samples=2, wait_change_ms=500)
         live.validate([dict(base, until_gone="Waiting")], False)
+        live.validate([dict(base, reload_every=300, wait_change_ms=600000)], False)
         for bad in (
+            dict(base, reload_every=5),
+            dict(base, reload_every=300, samples=1),
+            dict(base, reload_every=300, kind="iphone"),
+            dict(base, kind="iphone", wait_change_ms=20000),
             dict(base, until_gone=" "),
             dict(base, until_gone="a", until="b"),
             dict(base, until_gone="a", samples=1),
