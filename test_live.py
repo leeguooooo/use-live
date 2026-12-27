@@ -671,11 +671,18 @@ class SwitchWatchTests(unittest.TestCase):
 
 
 class LabelVerificationTests(unittest.TestCase):
+    def test_iphone_leaves_visible_out_of_shown_rows(self):
+        view = {"elements": [{"label": "Done"}]}
+        self.assertTrue(live.label_evidence("iphone", view, "Done")["matched"])
+        self.assertFalse(live.label_evidence("android", view, "Done")["matched"])
+
     def test_only_actual_labels_match(self):
         for kind in ("android", "iphone"):
+            # iphone-use leaves visible out of a row that is on screen.
+            unstated = [] if kind == "iphone" else [{"label": "Done"}]
             for row in (
+                *unstated,
                 {"label": "Done", "visible": False},
-                {"label": "Done"},
                 {"label": "Not Done", "visible": True},
                 {"value": "Done", "visible": True},
             ):

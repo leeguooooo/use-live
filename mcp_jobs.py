@@ -18,6 +18,13 @@ WATCH = frozenset(
 )
 
 
+REASONS = {
+    "LookupError": "text_not_on_page_at_start",
+    "ConnectionError": "unreachable",
+    "PhoneReleased": "phone_released",
+}
+
+
 class Jobs:
     names = frozenset(
         "live_run live_status live_cancel live_release live_pause live_resume live_replace".split()
@@ -141,6 +148,8 @@ class Jobs:
             data = e["data"]
             if "error" in data:
                 row["phase"] = data.get("phase", "unknown")
+                if data["error"] in REASONS:
+                    row["reason"] = REASONS[data["error"]]
             view = data.get("full")
             if (
                 isinstance(view, dict)
@@ -384,7 +393,7 @@ class Jobs:
                 row = self.tasks.pop(ident)
                 fresh = f"r{len(s.seen)}_{ident}"[:48]
                 self.tasks[fresh] = row
-                for k in ("phase", "samples", "elapsed_ms", "issued", "acknowledged"):
+                for k in ("phase", "reason", "samples", "elapsed_ms", "issued", "acknowledged"):
                     row.pop(k, None)
                 row.update(state="queued", finished=False)
                 s.command(dict(op="run", job=row["job"], id=fresh))
@@ -465,7 +474,7 @@ class Jobs:
             text = dict(type="string", minLength=1)
             add(
                 "live_add",
-                "Register a read-only watch while others run, then start it with live_run. Action steps are refused. For a web page use kind chrome with wait_change_ms 10000 and samples 600; add until_gone with the status text now on the page (or until with the expected text) so clocks and ads do not wake you. A page that does not update itself, such as an order history, also needs reload_every (60 to 3600 seconds) and wait_change_ms up to 600000 for a watch of many hours; never reload a page in the middle of a payment. signed_out means the site asked for a login.",
+                "Register a read-only watch while others run, then start it with live_run. Action steps are refused. For a web page use kind chrome with wait_change_ms 10000 and samples 600; add until_gone with the status text now on the page (or until with the expected text) so clocks and ads do not wake you. A page that does not update itself, such as an order history, also needs reload_every (60 to 3600 seconds) and wait_change_ms up to 600000 for a watch of many hours; never reload a page in the middle of a payment. signed_out means the site asked for a login. Kind iphone or android with until or until_gone watches the text on the phone screen.",
                 dict(
                     job=job,
                     kind=dict(

@@ -17,7 +17,7 @@ from concurrent import futures
 from pathlib import Path
 
 
-VERSION = "0.13.0"
+VERSION = "0.14.0"
 
 
 def encode(obj):
@@ -291,6 +291,10 @@ def validate(plan, execute):
         if "wait_change_ms" in job:
             page = k == "chrome" and n > 1
             texts = {"until", "until_gone", "reload_every"} if page else set()
+            if k in ("iphone", "android") and n > 1:
+                # Without a text, iphone watches the connection and android the snapshot.
+                texts = {"until", "until_gone"}
+                page = bool(texts.intersection(job))
             require(
                 set(job) <= {"kind", "target", "wait_change_ms", "samples"} | texts
                 and k in ("iphone", "android", "chrome")
@@ -595,6 +599,7 @@ class Device:
             return
         self.used = False
         self.env = None
+        self.page = None
         if self.kind == "chatgpt":
             self.target = t
         elif self.kind in LOCAL:
@@ -605,6 +610,8 @@ class Device:
                 self.bridge = bridge
             elif "expect_label" in job or self.expected_app:
                 self.bridge = Bridge(t, full_rows=True, observer=not job.get("steps"))
+            elif "wait_change_ms" in job and {"until", "until_gone"}.intersection(job):
+                self.bridge = Bridge(t, full_rows=True, observer=True)
             elif job.get("status") or "check" in job or "wait_change_ms" in job:
                 self.bridge = Bridge(t, observer=True)
             elif (
@@ -613,6 +620,10 @@ class Device:
                 self.bridge = Bridge(t, inspect_batch=True)
             else:
                 self.bridge = Bridge(t)
+            if "wait_change_ms" in job and {"until", "until_gone"}.intersection(job):
+                from live_screen import Screen
+
+                self.page = Screen(self.bridge, job.get("until"), job.get("until_gone"))
         elif self.kind == "adb":
             self.cli = ["adb", "-t", t, "shell"]
             self.stream = None
@@ -643,6 +654,12 @@ class Device:
                 "--owner",
                 "live-" + uuid.uuid4().hex[:12],
             ]
+            if "wait_change_ms" in job and {"until", "until_gone"}.intersection(job):
+                from live_screen import AndroidScreen
+
+                self.page = AndroidScreen(
+                    lambda: self.cli, self.env, job.get("until"), job.get("until_gone")
+                )
         elif self.kind == "chrome":
             from live_page import Page
 
@@ -669,11 +686,11 @@ class Device:
 
     def baseline(self, stop):
         """The state a subscription compares with. Without it the first change is lost."""
-        return self.page.baseline(stop) if self.kind == "chrome" else self.sample()
+        return self.page.baseline(stop) if self.page else self.sample()
 
     def follow(self, ms, stop, previous):
         """Next state of a subscription, and its result once the watch is decided."""
-        if self.kind == "chrome":
+        if self.page:
             return self.page.follow(ms, stop, previous)
         current = self.sample()
         if current == previous:
@@ -1004,7 +1021,9 @@ def label_evidence(kind, view, label):
                 and "baseline" not in view
             )
             hits = sum(
-                row.get("visible") is True and row.get("label") == label
+                # iphone-use sends visible only when it is false.
+                (row.get("visible") is True or (kind == "iphone" and "visible" not in row))
+                and row.get("label") == label
                 for row in view["elements"]
             )
     return dict(matches=hits, matched=hits > 0)

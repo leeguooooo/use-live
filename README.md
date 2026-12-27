@@ -89,6 +89,14 @@ example-stream.json 演示浏览器的连续观测。以 wait_change_ms 指定�
 
 出错页（HTTP 400 以上）、断网页和还在加载的页面不算文字消失。连续 3 次刷新都打不开时，任务以 failed 结束。页面变成登录页时，任务以 signed_out 结束，登录后再重新开始。结果里有 moved 表示页面已经跳到别的网址。
 
+iPhone 也可以等屏幕上的文字：kind 用 iphone，写 wait_change_ms、samples 和 until 或 until_gone。只读，不点击、不唤醒手机、不占用控制权，输入框里的内容不会读出。切到别的应用、锁屏、有系统弹窗或有人接管时不算文字消失，会继续等。不写 until 或 until_gone 时，仍然只监视连接状态。
+
+手机需要先处于可用状态。iphone-use 空闲约 5 分钟会放开手机，任务随即以 failed 结束，原因是 phone_released。要等更久，先用 iphone-use 的 phone_hold 保留手机，用完再放开。
+
+等待手机屏幕上的文字，目前只用模拟手机验证过，还没有在真机上验收。
+
+Android 用同样的写法，kind 用 android，target 是 android-use daemon 的端口。daemon 要先启动。android-use 支持 elements --observe 时，读屏不占用控制权，其他会话可以同时操作这台手机。0.6.3 及更早的版本每读一次都会占用控制权 30 秒，此时改为每 2 秒左右读一次，读完立即放开，其他会话偶尔会收到 device_busy，发现变化也会慢一些。手机锁屏、正在切换应用或（旧版）其他会话占用时继续等。状态栏、通知和 Google 等输入法的候选词不算屏幕文字。用画布绘制的游戏读不到文字，开始时会报 text_not_on_page_at_start（until_gone），until 则一直等到超时。
+
 ```json
 {"op":"add","job":"order","spec":{"kind":"chrome","target":"order-page","samples":600,"wait_change_ms":10000,"until_gone":"等待付款"}}
 ```

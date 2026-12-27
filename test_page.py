@@ -184,7 +184,7 @@ class PageTests(unittest.TestCase):
             dict(base, until_gone=" "),
             dict(base, until_gone="a", until="b"),
             dict(base, until_gone="a", samples=1),
-            dict(base, until_gone="a", kind="iphone"),
+            dict(base, until_gone="a", kind="android"),
             dict(kind="chrome", target="qa", samples=2, until_gone="a"),
         ):
             with self.assertRaises(ValueError):

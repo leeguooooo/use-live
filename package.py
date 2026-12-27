@@ -29,6 +29,7 @@ def main():
                 "live_stream.py",
                 "live_wake.py",
                 "live_page.py",
+                "live_screen.py",
                 "live_hub.py",
                 "model_link.py",
                 "wifi_guard.py",
