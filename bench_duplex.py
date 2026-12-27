@@ -17,10 +17,20 @@ import json, os, sys, time
 from pathlib import Path
 page = Path(os.environ["BENCH_PAGES"]) / sys.argv[sys.argv.index("--session") + 1]
 if "eval" in sys.argv:
-    first, end = page.read_text(), time.time() + 2
-    while page.read_text() == first and time.time() < end:
+    text = page.read_text()
+    result = json.dumps([text, text, "https://example.test/" + page.name, False])
+    print(json.dumps(dict(success=True, data=dict(result=result))))
+elif "wait" in sys.argv:
+    condition = sys.argv[sys.argv.index("--fn") + 1]
+    previous = json.loads(condition.rsplit(".v!==", 1)[1])
+    ms = int(sys.argv[sys.argv.index("--timeout") + 1])
+    end = time.monotonic() + ms / 1000
+    while page.read_text() == previous:
+        if time.monotonic() >= end:
+            print(json.dumps(dict(success=False, error=f"Wait timed out after {ms}ms")))
+            sys.exit(1)
         time.sleep(0.02)
-    print(json.dumps(dict(success=True, data=dict(result=True))))
+    print(json.dumps(dict(success=True)))
 else:
     print(json.dumps(dict(success=True, data=dict(origin="https://example.test", snapshot=page.read_text()))))
 """
@@ -60,6 +70,12 @@ class Client:
     def close(self):
         self.p.stdin.close()
         self.p.wait(10)
+
+
+def update(page, text):
+    tmp = page.with_suffix(".tmp")
+    tmp.write_text(text)
+    tmp.replace(page)
 
 
 def wakes(log):
@@ -107,7 +123,7 @@ def main():
                 c.call("live_add", job=name, target=name, **watch)
             c.call("live_add", job="another", kind="chrome", target="shop1")
             for i in range(rounds):
-                (pages / "order").write_text(f"status: waiting {i}")
+                update(pages / "order", f"status: waiting {i}")
                 c.call(
                     "live_run",
                     run_id=f"r{i}",
@@ -117,7 +133,7 @@ def main():
                 time.sleep(2.5)
                 before = 0 if real else len(wakes(log))
                 changed = time.time()
-                (pages / "order").write_text(f"status: done {i}")
+                update(pages / "order", f"status: done {i}")
                 if real:
                     time.sleep(3)
                     print(json.dumps(dict(changed_at=changed)))
@@ -153,6 +169,8 @@ def main():
                     median=round(statistics.median(rows), 3), max=round(max(rows), 3)
                 )
         print(json.dumps(result))
+        if extra:
+            raise SystemExit("unexpected or duplicate wakes")
 
 
 if __name__ == "__main__":
