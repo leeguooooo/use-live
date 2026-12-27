@@ -89,7 +89,7 @@ use-live mcp --allow-add --wake-ocs self
 {"name":"live_add","arguments":{"job":"order","kind":"chrome","target":"order-page","samples":600,"wait_change_ms":10000,"until_gone":"等待付款"}}
 ```
 
-知道要等什么时，写 until_gone（这段文字消失）或 until（这段文字出现），倒计时之类的变化就不会唤醒 Agent。文字先从页面上照抄。页面不会自己更新时（例如订单记录），再加 reload_every，单位是秒，最少 60。结果是 signed_out 时先登录再重新开始。支付进行中的页面不要刷新。
+知道要等什么时，写 until_gone（这段文字消失）或 until（这段文字出现），倒计时之类的变化就不会唤醒 Agent。文字先从页面上照抄。页面不会自己更新时（例如订单记录），再加 reload_every，单位是秒，最少 60。结果是 signed_out 时先登录再重新开始。支付进行中的页面不要刷新。kind 用 iphone 时，同样的写法等的是手机屏幕上的文字，手机要先可用，等待超过 5 分钟时先用 iphone-use 的 phone_hold 保留。kind 用 android 时，target 是 android-use daemon 的端口，不需要保留。
 
 --wake-ocs 需要已安装 ocs。观察到变化或任务结束时，它给指定会话发一条只含任务名、状态和编号的消息，Agent 不必轮询 live_status。self 使用 ocs 识别到的当前会话，识别不到时服务不启动。投递没有得到确认时，live_status 对应任务会带 wake=undelivered，不会重发。Codex 会话能否被唤醒取决于 ocs 的支持情况。
 
